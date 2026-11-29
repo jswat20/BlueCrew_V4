@@ -12,11 +12,15 @@ The resolver accepts a workspace identifier, configuration key and explicit laye
 
 The single applicable value at the most specific rank wins. The result includes its exact scope, scope identifier, workspace identifier and supplied version. Multiple applicable values at the same winning rank are an explicit `conflict`; the resolver never chooses silently. A key with no applicable value is `unset`.
 
+Values must use lossless JSON data: `null`, strings, booleans, finite numbers, dense arrays and plain data objects containing only supported values. Functions, symbols, big integers, non-finite numbers, sparse arrays, accessors, non-enumerable/symbol properties, cycles and nested `undefined` are rejected rather than transformed or omitted. Missing keys—not `undefined` values—represent unset configuration.
+
 Every layer must identify the already-authorized workspace. A mismatch is `cross_workspace_input`. The resolver requires `authorization.isAuthorized === true` and a matching authorization workspace, but that marker is only an input precondition—not an authorization decision.
 
 ## Mandatory constraints
 
 Callers may supply mandatory security or integrity constraints separately from customer-configurable layers. The constraint is authoritative for resolution. Any layer that attempts a different value returns `immutable_override`; a matching value returns `resolved_immutable` with the mandatory constraint's provenance.
+
+Constraint keys are recognized only when they are own properties. Inherited names such as `constructor` or `toString` are ignored unless explicitly defined as own keys. Supported objects are compared structurally without depending on property insertion order; array order remains significant.
 
 The contract defines no mandatory keys or policy values. Those require separately accepted policy and later implementation scope.
 
@@ -38,7 +42,7 @@ Resolution uses only supplied data. It has no clock, randomness, storage, networ
 - `invalid_input`, `invalid_metadata`, `unauthorized_input`, `cross_workspace_input`;
 - `stale_input`, `unknown_scope`, `conflict`, `immutable_override`.
 
-When both `expectedVersion` and `actualVersion` are supplied and differ, the result is `stale_input` before resolution. Results are immutable shallow objects; returned values and metadata are cloned so resolution does not mutate caller inputs.
+When both `expectedVersion` and `actualVersion` are supplied and differ, the result is `stale_input` before resolution. Configuration and layer versions are restricted to supported scalar values. Results are deeply frozen; returned values, provenance and metadata are cloned so neither successful nor failed resolution shares caller-owned references.
 
 ## Ownership and exclusions
 

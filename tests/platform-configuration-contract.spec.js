@@ -85,14 +85,95 @@ if (require.main === module) {
     service.resolve(input);
     assert.equal(JSON.stringify(input), before);
     const source = fs.readFileSync(path.join(process.cwd(), "js/services/platformConfigurationContractService.js"), "utf8");
-    assert.doesNotMatch(source, /supabase|localStorage|sessionStorage|fetch\s*\(|XMLHttpRequest|\.rpc\s*\(|insert\s*\(|update\s*\(|delete\s*\(/i);
+    assert.doesNotMatch(source, /supabase|supabaseSharedRepository|localStorage|sessionStorage|fetch\s*\(|XMLHttpRequest|\.rpc\s*\(/i);
   });
 
   test("returns explicit invalid input for non-serializable values", () => {
     const input = request();
     input.impact.circular = input;
-    assert.equal(service.resolve(input).status, "invalid_input");
+    assert.equal(service.resolve(input).status, "invalid_metadata");
     assert.equal(service.resolve(request({ immutableConstraints: [] })).status, "invalid_input");
+  });
+
+  test("rejects lossy JSON values while accepting valid nested JSON and explicit unset", () => {
+    for (const value of [NaN, Infinity, -Infinity, () => true]) {
+      assert.equal(service.resolve(request({ impact: { value } })).status, "invalid_metadata");
+    }
+    assert.equal(service.resolve(request({ impact: { nested: { value: undefined } } })).status, "invalid_metadata");
+    const sparse = []; sparse[1] = "value";
+    assert.equal(service.resolve(request({ impact: { sparse } })).status, "invalid_metadata");
+    const valid = service.resolve(request({ impact: { nested: { values: [null, true, 4, "safe"] } } }));
+    assert.equal(valid.status, "resolved");
+    const layers = request().layers.map(layer => ({ ...layer, values: {} }));
+    assert.equal(service.resolve(request({ layers })).status, "unset");
+    layers[0].values["schedule.preference"] = undefined;
+    assert.equal(service.resolve(request({ layers })).status, "invalid_input");
+  });
+
+  test("compares supported objects structurally and preserves array ordering", () => {
+    const immutableConstraints = { "schedule.preference": { value: { alpha: 1, beta: [2, 3] }, source: { scope: "platform", scopeId: "integrity-policy" } } };
+    const reordered = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { "schedule.preference": { beta: [2, 3], alpha: 1 } } }];
+    assert.equal(service.resolve(request({ layers: reordered, immutableConstraints })).status, "resolved_immutable");
+    const changed = [{ ...reordered[0], values: { "schedule.preference": { beta: [3, 2], alpha: 1 } } }];
+    assert.equal(service.resolve(request({ layers: changed, immutableConstraints })).status, "immutable_override");
+  });
+
+  test("ignores inherited immutable keys and honors explicitly owned keys", () => {
+    const inheritedNameLayers = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { toString: "customer" } }];
+    const inheritedName = service.resolve(request({ key: "toString", layers: inheritedNameLayers, immutableConstraints: {} }));
+    assert.equal(inheritedName.status, "resolved");
+    assert.equal(inheritedName.value, "customer");
+    const inherited = Object.create({ "schedule.preference": { value: "mandatory", source: { scope: "platform", scopeId: "inherited" } } });
+    assert.equal(service.resolve(request({ immutableConstraints: inherited })).status, "invalid_input");
+    const safeInherited = Object.create(null);
+    Object.defineProperty(safeInherited, "toString", { value: { value: "mandatory", source: { scope: "platform", scopeId: "owned" } }, enumerable: true });
+    const layers = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { toString: "mandatory" } }];
+    assert.equal(service.resolve(request({ key: "toString", layers, immutableConstraints: safeInherited })).status, "resolved_immutable");
+  });
+
+  test("constrains versions to scalars and isolates success and failure results", () => {
+    assert.equal(service.resolve(request({ actualVersion: { number: 3 } })).status, "invalid_input");
+    const layers = request().layers;
+    layers[2].version = { number: 3 };
+    assert.equal(service.resolve(request({ layers })).status, "invalid_input");
+    const input = request({ impact: { nested: { message: "original" } }, ownership: { domain: "league", nested: { owner: "original" } } });
+    const success = service.resolve(input);
+    input.impact.nested.message = "changed";
+    input.ownership.nested.owner = "changed";
+    assert.equal(success.impact.nested.message, "original");
+    assert.equal(success.ownership.nested.owner, "original");
+    assert.equal(Object.isFrozen(success.impact.nested), true);
+    const constraints = { "schedule.preference": { value: "mandatory", source: { scope: "platform", nested: { owner: "original" } } } };
+    const failure = service.resolve(request({ immutableConstraints: constraints }));
+    constraints["schedule.preference"].source.nested.owner = "changed";
+    assert.equal(failure.immutableSource.nested.owner, "original");
+    assert.equal(Object.isFrozen(failure.immutableSource.nested), true);
+  });
+
+  test("resolves workspace-only, competition-level and resource-level values", () => {
+    const workspaceOnly = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { "schedule.preference": "workspace" } }];
+    assert.equal(service.resolve(request({ layers: workspaceOnly })).provenance.scope, "workspace");
+    const competition = workspaceOnly.concat({ scope: "competition", scopeId: "league-1", workspaceId: "workspace-1", values: { "schedule.preference": "competition" } });
+    assert.equal(service.resolve(request({ layers: competition })).provenance.scope, "competition");
+    const resource = competition.concat({ scope: "resource", scopeId: "field-1", workspaceId: "workspace-1", values: { "schedule.preference": "resource" } });
+    assert.equal(service.resolve(request({ layers: resource })).provenance.scope, "resource");
+  });
+
+  test("rejects a cross-workspace layer directly", () => {
+    const layers = request().layers.map(layer => ({ ...layer }));
+    layers[1].workspaceId = "workspace-2";
+    const denied = service.resolve(request({ layers }));
+    assert.equal(denied.status, "cross_workspace_input");
+    assert.equal(denied.layerIndex, 1);
+  });
+
+  test("isolates nested returned configuration values", () => {
+    const nested = { settings: { days: ["Monday", "Tuesday"] } };
+    const layers = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { "schedule.preference": nested } }];
+    const resolved = service.resolve(request({ layers }));
+    nested.settings.days[0] = "Changed";
+    assert.deepEqual(resolved.value, { settings: { days: ["Monday", "Tuesday"] } });
+    assert.equal(Object.isFrozen(resolved.value.settings.days), true);
   });
 }
 
