@@ -111,6 +111,7 @@ const supabaseAuthService = (() => {
       return { workspaceOnboarding: true };
     }
     const account = await loadAccountForUser(user);
+    platformProductContextService?.reconcile?.(workspaceService.snapshot().activeWorkspace);
     renderWorkspaceSwitcher?.();
     return account;
   }
@@ -370,6 +371,7 @@ const supabaseAuthService = (() => {
       const account = await loadAccountForUser(data.session.user);
       if (!account || account.status !== "approved") throw new Error("Workspace profile is unavailable.");
       applyIdentity(account);
+      platformProductContextService?.reconcile?.(workspaceService.snapshot().activeWorkspace);
       await activateMessaging(account);
       renderWorkspaceSwitcher?.();
       hydrationState = { status: "ready", message: "" };

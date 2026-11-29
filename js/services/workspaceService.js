@@ -22,6 +22,7 @@ const workspaceService = (() => {
     if (result.error) return { success: false, message: result.error.message, data: [] };
     workspaces = (result.data || []).map(normalize);
     activeWorkspace = workspaces.find(item => item.active) || null;
+    platformProductContextService?.reconcile?.(activeWorkspace);
     return { success: true, message: "Workspace access loaded.", data: snapshot() };
   }
 
@@ -76,6 +77,7 @@ const workspaceService = (() => {
     if (result.error) return { success: false, message: result.error.message, data: snapshot() };
     workspaces = workspaces.map(item => ({ ...item, active: item.organizationId === requested.organizationId }));
     activeWorkspace = workspaces.find(item => item.active) || null;
+    platformProductContextService?.reconcile?.(activeWorkspace);
     return { success: true, ready: true, message: "Workspace selected.", profile: result.data, data: snapshot() };
   }
 
@@ -88,6 +90,7 @@ const workspaceService = (() => {
   function clear() {
     workspaces = [];
     activeWorkspace = null;
+    platformProductContextService?.clear?.();
     renderWorkspaceSwitcher?.();
   }
 

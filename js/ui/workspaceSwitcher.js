@@ -32,6 +32,7 @@ function renderWorkspaceSwitcher() {
   </div>`;
   host.querySelector("[data-testid='workspace-switcher-select']")?.addEventListener("change", event => switchWorkspaceFromUi(event.target.value));
   host.querySelector("[data-testid='workspace-module-form']")?.addEventListener("submit", enableWorkspaceModuleFromUi);
+  renderProductLauncher?.();
 }
 
 function renderWorkspaceOnboarding() {
@@ -93,6 +94,7 @@ async function enableWorkspaceModuleFromUi(event) {
   if (!result.success) { message.textContent = result.message; return; }
   await supabaseAuthService.restoreSession();
   renderWorkspaceSwitcher();
+  platformProductContextService?.reconcile?.(workspaceService.snapshot().activeWorkspace);
   refreshNavigationAuthorization?.();
   toastService?.success?.("Module enabled.");
 }

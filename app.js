@@ -232,16 +232,20 @@ function initializeApp() {
       document.body.dataset.role = result.data.role;
       window.BlueCrew.test.currentRole = result.data.role;
       refreshNavigationAuthorization?.();
+      const productIntent = platformProductContextService?.landingIntent?.() || { page: "dashboard", productId: "" };
       const restoredPage = requestedPage && !["login", "forgot-password", "password-recovery"].includes(requestedPage)
         ? requestedPage
-        : "dashboard";
+        : productIntent.page;
+      const restoredContext = requestedPage
+        ? requestedContext
+        : productIntent.productId ? { productId: productIntent.productId } : {};
       window.history.replaceState(
-        { blueCrewPage: restoredPage, context: requestedContext },
+        { blueCrewPage: restoredPage, context: restoredContext },
         "",
         window.location.href
       );
       window.BlueCrew.test.initialized = true;
-      renderPage(restoredPage, requestedContext);
+      renderPage(restoredPage, restoredContext);
     }).catch(error => {
       finishSessionRestoringState();
       window.history.replaceState(
@@ -423,6 +427,14 @@ function renderPage(page, context = {}) {
     page = "login";
     context = {};
     window.history.replaceState({ blueCrewPage: "login", context: {} }, "", window.location.href);
+  }
+  if (hostedMode && context?.productId && !publicAuthPage && !workspaceSelectionPage && !workspaceOnboardingPage && !workspaceInvitationPage) {
+    const productResult = platformProductContextService?.select?.(context.productId);
+    if (!productResult?.success) {
+      page = "dashboard";
+      context = {};
+      window.history.replaceState({ blueCrewPage: page, context }, "", window.location.href);
+    }
   }
   if (authService.isLeagueViewer?.() && page === "dashboard") {
     page = "schedule";

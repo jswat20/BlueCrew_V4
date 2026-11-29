@@ -10283,6 +10283,11 @@ body[data-page="profile"] .profile-crew-card-front[data-card-role="administrator
 .workspace-switcher-label { font-size: .68rem; letter-spacing: .08em; text-transform: uppercase; opacity: .72; }
 .workspace-switcher select { width: 100%; min-width: 0; padding: .45rem; border-radius: .4rem; }
 .workspace-switcher-modules { font-size: .72rem; opacity: .78; }
+.product-launcher { display: grid; gap: .3rem; margin-top: .55rem; padding: .6rem; border: 1px solid rgba(255,255,255,.18); border-radius: .65rem; background: rgba(255,255,255,.06); }
+.product-launcher-label { font-size: .68rem; letter-spacing: .08em; text-transform: uppercase; opacity: .72; }
+.product-launcher select { width: 100%; min-width: 0; padding: .45rem; border-radius: .4rem; }
+.product-launcher-single strong { font-size: .82rem; line-height: 1.25; }
+.product-launcher-unavailable strong { font-size: .78rem; line-height: 1.25; color: var(--muted, #b8c1cc); }
 .workspace-launcher { max-width: 46rem; margin: 2rem auto; }
 .workspace-launcher-list { display: grid; gap: .75rem; margin-top: 1.25rem; }
 .workspace-launcher-option { display: grid; grid-template-columns: 1fr auto; gap: .2rem .8rem; width: 100%; padding: 1rem; text-align: left; }
