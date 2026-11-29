@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worktheslate.com/schemas/ep001-benchmark-manifest.schema.json",
+  "title": "EP-001 benchmark evidence manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "commit", "artifactDigest", "browser", "device", "network", "backend", "dataVolume", "workload", "operationDefinitions", "samplingConditions", "evidenceKind"],
+  "properties": {
+    "schemaVersion": { "const": "1.0.0" },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "artifactDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "browser": { "$ref": "#/$defs/browser" },
+    "device": { "$ref": "#/$defs/device" },
+    "network": { "$ref": "#/$defs/network" },
+    "backend": { "$ref": "#/$defs/backend" },
+    "dataVolume": { "$ref": "#/$defs/dataVolume" },
+    "workload": { "$ref": "#/$defs/workload" },
+    "operationDefinitions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/operation" } },
+    "samplingConditions": { "$ref": "#/$defs/sampling" },
+    "evidenceKind": { "enum": ["synthetic", "local-runtime", "hosted-runtime"] }
+  },
+  "$defs": {
+    "browser": { "type": "object", "additionalProperties": false, "required": ["name", "version"], "properties": { "name": { "type": "string", "pattern": ".*\\S.*" }, "version": { "type": "string", "pattern": ".*\\S.*" } } },
+    "device": { "type": "object", "additionalProperties": false, "required": ["category", "operatingSystem"], "properties": { "category": { "enum": ["desktop", "mobile", "tablet"] }, "operatingSystem": { "type": "string", "pattern": ".*\\S.*" } } },
+    "network": { "type": "object", "additionalProperties": false, "required": ["profile", "latencyMs", "downMbps", "upMbps"], "properties": { "profile": { "type": "string", "pattern": ".*\\S.*" }, "latencyMs": { "type": "number", "minimum": 0 }, "downMbps": { "type": "number", "exclusiveMinimum": 0 }, "upMbps": { "type": "number", "exclusiveMinimum": 0 } } },
+    "backend": { "type": "object", "additionalProperties": false, "required": ["environment", "region"], "properties": { "environment": { "enum": ["synthetic", "local", "staging"] }, "region": { "type": "string", "pattern": ".*\\S.*" } } },
+    "dataVolume": { "type": "object", "additionalProperties": false, "required": ["datasetLabel", "recordCounts"], "properties": { "datasetLabel": { "type": "string", "pattern": ".*\\S.*" }, "recordCounts": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "integer", "minimum": 0 } } } },
+    "workload": { "type": "object", "additionalProperties": false, "required": ["name", "description", "concurrency", "steps"], "properties": { "name": { "type": "string", "pattern": ".*\\S.*" }, "description": { "type": "string", "pattern": ".*\\S.*" }, "concurrency": { "type": "integer", "minimum": 1 }, "steps": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": ".*\\S.*" } } } },
+    "operation": { "type": "object", "additionalProperties": false, "$comment": "Operation id uniqueness is enforced across the array by the JavaScript semantic validator.", "required": ["id", "metric", "unit", "boundaryStart", "boundaryEnd"], "properties": { "id": { "type": "string", "pattern": "^[A-Z][A-Z0-9_-]+$" }, "metric": { "enum": ["LCP_P75", "INP_P75", "CLS_P75", "READ_P95", "MUTATION_P95", "DASHBOARD_P95", "STANDARD_REPORT_P95"] }, "unit": { "enum": ["ms", "ratio"] }, "boundaryStart": { "type": "string", "pattern": ".*\\S.*" }, "boundaryEnd": { "type": "string", "pattern": ".*\\S.*" } }, "allOf": [{ "if": { "properties": { "metric": { "const": "CLS_P75" } }, "required": ["metric"] }, "then": { "properties": { "unit": { "const": "ratio" } } }, "else": { "properties": { "unit": { "const": "ms" } } } }] },
+    "sampling": { "type": "object", "additionalProperties": false, "required": ["policyId", "approved", "sampleCount", "warmupCount"], "properties": { "policyId": { "type": "string", "pattern": ".*\\S.*" }, "approved": { "type": "boolean" }, "sampleCount": { "type": "integer", "minimum": 1 }, "warmupCount": { "type": "integer", "minimum": 0 } } }
+  }
+}

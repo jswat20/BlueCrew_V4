@@ -46,3 +46,9 @@ Use `renderEmptyState()` for an empty result or workload. It announces politely 
 - Tables must scroll inside `presentation-table-wrapper` rather than widening the page.
 - Empty and error feedback must retain its semantic live-region behavior.
 
+## EP-001 assurance reference
+
+The non-runtime accessibility, performance and recovery assurance scaffolding is documented in `docs/v2/EP001_ASSURANCE_FRAMEWORK.md`. Accessibility implementations must be registered in `tests/assurance/accessibility-registry.js` and evaluated with both the applicable automated WCAG 2.2 AA rules and `tests/assurance/manual-accessibility-template.md` before compliance is claimed. Framework presence, a clean automated scan, or missing evidence does not establish conformance.
+
+Any claimed WCAG exception must identify the exact success criterion, affected component and state, applicability rationale, equivalent access, owner, approval, expiry/review date and linked evidence. An undocumented exception is a coverage gap, not a pass.
+
