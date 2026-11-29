@@ -33,8 +33,16 @@ const platformConfigurationContractService = (() => {
     ancestors.add(value);
     let valid = true;
     if (Array.isArray(value)) {
-      valid = Object.keys(value).length === value.length
-        && value.every((item, index) => Object.prototype.hasOwnProperty.call(value, index) && isSupportedValue(item, ancestors));
+      const descriptors = Object.getOwnPropertyDescriptors(value);
+      const ownKeys = Reflect.ownKeys(value);
+      valid = ownKeys.length === value.length + 1
+        && ownKeys.every(key => key === "length" || (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key) && Number(key) < value.length))
+        && Array.from({ length: value.length }, (_, index) => String(index)).every(key => {
+          const descriptor = descriptors[key];
+          return descriptor?.enumerable === true
+            && Object.prototype.hasOwnProperty.call(descriptor, "value")
+            && isSupportedValue(descriptor.value, ancestors);
+        });
     } else {
       const prototype = Object.getPrototypeOf(value);
       const names = Object.keys(value);
@@ -121,8 +129,16 @@ const platformConfigurationContractService = (() => {
     const candidates = [];
     for (let index = 0; index < input.layers.length; index += 1) {
       const layer = input.layers[index];
-      if (!layer || typeof layer !== "object" || !Object.prototype.hasOwnProperty.call(SCOPE_RANK, layer.scope)) {
-        return result(STATUS.UNKNOWN_SCOPE, { key, reason: "recognized_scope_required", layerIndex: index, scope: layer?.scope ?? null });
+      const scopeDescriptor = layer && typeof layer === "object" ? Object.getOwnPropertyDescriptor(layer, "scope") : null;
+      const scope = scopeDescriptor && Object.prototype.hasOwnProperty.call(scopeDescriptor, "value") ? scopeDescriptor.value : undefined;
+      if (typeof scope !== "string" || !Object.prototype.hasOwnProperty.call(SCOPE_RANK, scope)) {
+        return result(STATUS.UNKNOWN_SCOPE, {
+          key,
+          reason: "recognized_string_scope_required",
+          layerIndex: index,
+          scope: typeof scope === "string" ? scope : null,
+          scopeType: scope === null ? "null" : typeof scope
+        });
       }
       if (layer.workspaceId !== input.workspaceId) {
         return result(STATUS.CROSS_WORKSPACE_INPUT, { key, reason: "layer_workspace_mismatch", layerIndex: index });
@@ -135,9 +151,9 @@ const platformConfigurationContractService = (() => {
       }
       if (Object.prototype.hasOwnProperty.call(layer.values, key) && layer.values[key] !== undefined) {
         candidates.push({
-          rank: SCOPE_RANK[layer.scope],
+          rank: SCOPE_RANK[scope],
           value: clone(layer.values[key]),
-          source: { scope: layer.scope, scopeId: layer.scopeId, workspaceId: layer.workspaceId, version: layer.version ?? null }
+          source: { scope, scopeId: layer.scopeId, workspaceId: layer.workspaceId, version: layer.version ?? null }
         });
       }
     }

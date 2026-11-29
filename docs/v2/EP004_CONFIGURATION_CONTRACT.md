@@ -12,9 +12,11 @@ The resolver accepts a workspace identifier, configuration key and explicit laye
 
 The single applicable value at the most specific rank wins. The result includes its exact scope, scope identifier, workspace identifier and supplied version. Multiple applicable values at the same winning rank are an explicit `conflict`; the resolver never chooses silently. A key with no applicable value is `unset`.
 
-Values must use lossless JSON data: `null`, strings, booleans, finite numbers, dense arrays and plain data objects containing only supported values. Functions, symbols, big integers, non-finite numbers, sparse arrays, accessors, non-enumerable/symbol properties, cycles and nested `undefined` are rejected rather than transformed or omitted. Missing keys—not `undefined` values—represent unset configuration.
+Values must use lossless JSON data: `null`, strings, booleans, finite numbers, dense arrays and plain data objects containing only supported values. Functions, symbols, big integers, non-finite numbers, sparse arrays, accessors, extra array properties, non-enumerable/symbol properties, cycles and nested `undefined` are rejected rather than transformed or omitted. Array validation examines own property descriptors and exact dense index keys without reading accessor values. Missing keys—not `undefined` values—represent unset configuration.
 
 Every layer must identify the already-authorized workspace. A mismatch is `cross_workspace_input`. The resolver requires `authorization.isAuthorized === true` and a matching authorization workspace, but that marker is only an input precondition—not an authorization decision.
+
+Layer scopes must be primitive strings and own data properties. Unknown-scope diagnostics return only a safe scalar scope/type description; caller-owned scope objects are never returned or frozen.
 
 ## Mandatory constraints
 

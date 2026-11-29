@@ -175,6 +175,46 @@ if (require.main === module) {
     assert.deepEqual(resolved.value, { settings: { days: ["Monday", "Tuesday"] } });
     assert.equal(Object.isFrozen(resolved.value.settings.days), true);
   });
+
+  test("validates exact dense array descriptors without invoking accessors", () => {
+    let reads = 0;
+    const accessor = [];
+    Object.defineProperty(accessor, "0", { enumerable: true, get() { reads += 1; return "unsafe"; } });
+    accessor.length = 1;
+    const accessorLayers = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { "schedule.preference": accessor } }];
+    assert.equal(service.resolve(request({ layers: accessorLayers })).status, "invalid_input");
+    assert.equal(reads, 0);
+
+    const sparseWithExtra = [];
+    sparseWithExtra.length = 2;
+    sparseWithExtra[1] = "value";
+    sparseWithExtra.extra = "not-an-index";
+    const sparseLayers = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { "schedule.preference": sparseWithExtra } }];
+    assert.equal(service.resolve(request({ layers: sparseLayers })).status, "invalid_input");
+
+    const hidden = ["value"];
+    Object.defineProperty(hidden, "hidden", { value: true, enumerable: false });
+    const hiddenLayers = [{ scope: "workspace", scopeId: "workspace-1", workspaceId: "workspace-1", values: { "schedule.preference": hidden } }];
+    assert.equal(service.resolve(request({ layers: hiddenLayers })).status, "invalid_input");
+  });
+
+  test("requires primitive string scopes and keeps caller references out of failures", () => {
+    let coercions = 0;
+    const callerScope = { toString() { coercions += 1; return "workspace"; }, nested: { value: "caller" } };
+    const layers = [{ scope: callerScope, scopeId: "workspace-1", workspaceId: "workspace-1", values: {} }];
+    const failure = service.resolve(request({ layers }));
+    assert.equal(failure.status, "unknown_scope");
+    assert.equal(failure.scope, null);
+    assert.equal(failure.scopeType, "object");
+    assert.equal(coercions, 0);
+    assert.equal(Object.isFrozen(callerScope), false);
+    assert.equal(Object.isFrozen(callerScope.nested), false);
+    callerScope.nested.value = "changed";
+    assert.equal(callerScope.nested.value, "changed");
+
+    const boxed = [{ scope: new String("workspace"), scopeId: "workspace-1", workspaceId: "workspace-1", values: {} }];
+    assert.equal(service.resolve(request({ layers: boxed })).status, "unknown_scope");
+  });
 }
 
 module.exports = { request };
