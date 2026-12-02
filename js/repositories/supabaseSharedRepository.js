@@ -72,6 +72,42 @@ const supabaseSharedRepository = (() => {
     return db.rpc("enable_workspace_module", { p_module_code: moduleCode });
   }
 
+  async function getPlatformConfigurationLayers(configurationKey) {
+    const db = await client();
+    return db.rpc("get_platform_configuration_layers", { p_configuration_key: configurationKey });
+  }
+
+  async function getPlatformConfigurationHistory(configurationKey) {
+    const db = await client();
+    return db.rpc("get_platform_configuration_history", { p_configuration_key: configurationKey });
+  }
+
+  async function preparePlatformConfigurationChange(input = {}) {
+    const db = await client();
+    return db.rpc("prepare_platform_configuration_change", {
+      p_client_request_id: input.clientRequestId,
+      p_configuration_key: input.configurationKey,
+      p_scope_type: input.scopeType,
+      p_scope_id: input.scopeId,
+      p_owner_record_type: input.ownerRecordType,
+      p_proposed_value: input.proposedValue,
+      p_is_clear: Boolean(input.isClear),
+      p_purpose: input.purpose,
+      p_impact: input.impact,
+      p_ownership: input.ownership,
+      p_expected_version: input.expectedVersion,
+      p_expires_at: input.expiresAt
+    });
+  }
+
+  async function confirmPlatformConfigurationChange(changeRequestId, previewHash) {
+    const db = await client();
+    return db.rpc("confirm_platform_configuration_change", {
+      p_change_request_id: changeRequestId,
+      p_preview_hash: previewHash
+    });
+  }
+
   async function issueWorkspaceInvitation({ email, role, expiresInHours = 72 }) {
     const db = await client();
     return db.rpc("issue_workspace_invitation", {
@@ -737,6 +773,10 @@ const supabaseSharedRepository = (() => {
     clearActiveWorkspace,
     createCustomerWorkspace,
     enableWorkspaceModule,
+    getPlatformConfigurationLayers,
+    getPlatformConfigurationHistory,
+    preparePlatformConfigurationChange,
+    confirmPlatformConfigurationChange,
     issueWorkspaceInvitation,
     getWorkspaceInvitations,
     revokeWorkspaceInvitation,
