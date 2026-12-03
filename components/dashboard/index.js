@@ -9,6 +9,7 @@ function renderDashboard() {
     >
       ${renderDashboardWelcome()}
       ${renderWorkspaceSetupGuide()}
+      <section class="dashboard-card" data-calendar-home data-testid="workspace-home-calendar" aria-label="Calendar preview" hidden></section>
 
       <div class="dashboard-entry-grid">
         <div class="dashboard-entry-main">
@@ -72,4 +73,63 @@ function openWorkspaceSetupTask(id) {
     if (item.action === "reservation") openReservationDialog?.();
     if (item.action === "competition") document.querySelector('[data-testid="settings-competition-catalog"]')?.scrollIntoView({ block: "start" });
   }, 0);
+}
+
+// A text-only consumer of the accepted projection. No application identifiers are rendered.
+function renderWorkspaceHomeCalendarPreview(root, result) {
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  }
+
+  let status = root.querySelector("[role=status]");
+  let contents = root.querySelector("[data-calendar-content]");
+  if (!status) {
+    const heading = element("h2", "Calendar preview");
+    status = element("p", "");
+    status.setAttribute("role", "status");
+    contents = document.createElement("div");
+    contents.setAttribute("data-calendar-content", "");
+    root.replaceChildren(heading, status, contents);
+  }
+  contents.replaceChildren();
+  root.hidden = false;
+  status.textContent = "Loading calendar preview…";
+
+  if (!result) return;
+  if (!result.ok) {
+    status.textContent = "Calendar preview could not be loaded.";
+    return;
+  }
+  if (!result.sources.length) {
+    status.textContent = "No calendar sources are available to this workspace.";
+    return;
+  }
+
+  const sourceStates = document.createElement("ul");
+  const labels = { league: "League", tournament: "Tournament" };
+  const stateLabels = { ready: "Ready", empty: "No published games", unavailable: "Unavailable" };
+  for (const { domain, state } of result.sources) {
+    sourceStates.append(element("li", labels[domain] + ": " + stateLabels[state]));
+  }
+  contents.append(sourceStates);
+
+  const events = result.events.slice(0, 6);
+  status.textContent = events.length
+    ? `Showing ${events.length} of ${result.events.length} calendar games.`
+    : result.sources.some(source => source.state === "unavailable")
+      ? "Some calendar sources are unavailable."
+      : "No published games.";
+  if (!events.length) return;
+
+  const list = document.createElement("ul");
+  list.setAttribute("aria-label", "Calendar games");
+  for (const { title, timing, status: lifecycle } of events) {
+    const { startDate, startTime, venueTimeZone } = timing;
+    const row = element("li", `${title}, ${startDate} ${startTime} (${venueTimeZone})`);
+    if (lifecycle !== "scheduled") row.append(document.createTextNode(` · ${lifecycle}`));
+    list.append(row);
+  }
+  contents.append(list);
 }

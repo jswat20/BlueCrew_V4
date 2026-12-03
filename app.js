@@ -3,6 +3,19 @@
 let currentPage = "dashboard";
 let currentPageContext = {};
 let sessionRestorationTimers = [];
+let workspaceHomeLogoutPending = false;
+const workspaceHomeEntries = new WeakSet();
+const workspaceHomeCalendar = typeof sharedCalendarWorkspaceHomeService === "undefined"
+  ? null
+  : sharedCalendarWorkspaceHomeService;
+
+const calendarHomeEntry = () => {
+  const context = {};
+  if (platformProductContextService.landingIntent().kind === "workspace-home") {
+    workspaceHomeEntries.add(context);
+  }
+  return context;
+};
 
 // ----------------------------------------------------
 // QA / Playwright Support
@@ -238,7 +251,7 @@ function initializeApp() {
         : productIntent.page;
       const restoredContext = requestedPage
         ? requestedContext
-        : productIntent.productId ? { productId: productIntent.productId } : {};
+        : productIntent.productId ? { productId: productIntent.productId } : calendarHomeEntry();
       window.history.replaceState(
         { blueCrewPage: restoredPage, context: restoredContext },
         "",
@@ -327,7 +340,12 @@ function finishSessionRestoringState() {
 function setupNavigation() {
   document.querySelectorAll(".nav-link[data-page]").forEach(button => {
     button.addEventListener("click", () => {
-      navigateTo(button.dataset.page);
+      const page = button.dataset.page;
+      if (page === "dashboard" && button.dataset.testid === "nav-dashboard") {
+        navigateTo(page, calendarHomeEntry());
+      } else {
+        navigateTo(page);
+      }
     });
   });
   document.querySelector("[data-testid='nav-logout']")
@@ -440,6 +458,9 @@ function renderPage(page, context = {}) {
     page = "schedule";
     context = {};
   }
+  const calendarHome = !workspaceHomeLogoutPending && page === "dashboard" && hostedMode && workspaceHomeEntries.has(context) &&
+    platformProductContextService.landingIntent().kind === "workspace-home";
+  if (!calendarHome) workspaceHomeCalendar?.retire();
   authenticatedIdentityService.updateDocumentTitle(page === "login" ? null : loginService.getCurrentAccount());
   if (typeof refreshNavigationAuthorization === "function") {
     refreshNavigationAuthorization();
@@ -476,6 +497,7 @@ function renderPage(page, context = {}) {
   const requiresSharedHydration = sharedHydrationState.status === "error"
     || (["profile", "availability"].includes(page) && sharedHydrationState.status !== "ready");
   if (!publicAuthPage && requiresSharedHydration && typeof supabaseClientService !== "undefined" && supabaseClientService.isConfigured()) {
+    workspaceHomeCalendar?.retire();
     const state = sharedHydrationState;
     content.innerHTML = `<div class="page-wrapper" data-testid="shared-hydration-error"><section class="page-section"><h2>Account data unavailable</h2><p>${escapeSharedStateHtml(state.message || "Your shared account data has not finished loading.")}</p><button type="button" data-testid="shared-hydration-retry" onclick="retrySharedHydration()">Retry</button><button type="button" class="secondary" data-testid="shared-hydration-logout" onclick="loginService.logoutAuthenticated().then(() => renderPage('login'))">Log out</button></section></div>`;
     return;
@@ -487,6 +509,7 @@ function renderPage(page, context = {}) {
     authorizationService.canView(page);
 
   if (!isAuthorized) {
+    workspaceHomeCalendar?.retire();
     const title = document.getElementById("page-title");
     const subtitle = document.getElementById("page-subtitle");
 
@@ -533,6 +556,9 @@ function renderPage(page, context = {}) {
 updateNotificationBadge();
 updateMessageBadge();
 
+  if (calendarHome) {
+    workspaceHomeCalendar?.mount(context, content.querySelector("[data-calendar-home]"));
+  }
   runPageSetup(page, context);
   requestAnimationFrame(() => enhanceResponsiveSurfaces(content, page));
 }
@@ -568,11 +594,17 @@ function enhanceResponsiveSurfaces(root, page) {
 }
 
 async function logoutFromNavigation() {
-  const result = await loginService.logout();
-  window.history.replaceState({ blueCrewPage: "login", context: {} }, "", window.location.href);
-  refreshNavigationAuthorization?.();
-  renderPage("login");
-  return result;
+  workspaceHomeLogoutPending = true;
+  workspaceHomeCalendar?.retire();
+  try {
+    const result = await loginService.logout();
+    window.history.replaceState({ blueCrewPage: "login", context: {} }, "", window.location.href);
+    refreshNavigationAuthorization?.();
+    renderPage("login");
+    return result;
+  } finally {
+    workspaceHomeLogoutPending = false;
+  }
 }
 
 window.logoutFromNavigation = logoutFromNavigation;

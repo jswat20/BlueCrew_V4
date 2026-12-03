@@ -1,6 +1,25 @@
 const workspaceService = (() => {
   let workspaces = [];
   let activeWorkspace = null;
+  let generation = 0;
+  let scopeReady = false;
+  const scopeObservers = new Set();
+
+  function invalidateScope() {
+    generation += 1;
+    scopeReady = false;
+    for (const observer of scopeObservers) observer();
+    return generation;
+  }
+
+  function onScopeInvalidated(observer) {
+    scopeObservers.add(observer);
+    return () => scopeObservers.delete(observer);
+  }
+
+  function staleScope() {
+    return { success: false, message: "Workspace context changed.", data: snapshot() };
+  }
 
   function normalize(row = {}) {
     return {
@@ -18,10 +37,14 @@ const workspaceService = (() => {
   }
 
   async function loadAuthorized() {
+    const operation = invalidateScope();
     const result = await supabaseSharedRepository.getAuthorizedWorkspaces();
+    if (operation !== generation) return staleScope();
     if (result.error) return { success: false, message: result.error.message, data: [] };
     workspaces = (result.data || []).map(normalize);
-    activeWorkspace = workspaces.find(item => item.active) || null;
+    const active = workspaces.filter(item => item.active);
+    activeWorkspace = active[0] || null;
+    scopeReady = active.length === 1;
     platformProductContextService?.reconcile?.(activeWorkspace);
     return { success: true, message: "Workspace access loaded.", data: snapshot() };
   }
@@ -42,7 +65,9 @@ const workspaceService = (() => {
   }
 
   async function createCustomerWorkspace(input) {
+    const operation = invalidateScope();
     const result = await supabaseSharedRepository.createCustomerWorkspace(input);
+    if (operation !== generation) return staleScope();
     if (result.error) return { success: false, message: friendlyOnboardingError(result.error.message), data: null };
     const loaded = await loadAuthorized();
     if (!loaded.success) return loaded;
@@ -50,7 +75,9 @@ const workspaceService = (() => {
   }
 
   async function enableModule(moduleCode) {
+    const operation = invalidateScope();
     const result = await supabaseSharedRepository.enableWorkspaceModule(moduleCode);
+    if (operation !== generation) return staleScope();
     if (result.error) return { success: false, message: friendlyOnboardingError(result.error.message), data: null };
     await loadAuthorized();
     return { success: true, message: "Module enabled.", data: result.data };
@@ -71,23 +98,28 @@ const workspaceService = (() => {
   }
 
   async function select(organizationId) {
+    const operation = invalidateScope();
     const requested = workspaces.find(item => String(item.organizationId) === String(organizationId));
     if (!requested) return { success: false, message: "Workspace access is not authorized.", data: snapshot() };
     const result = await supabaseSharedRepository.selectActiveWorkspace(requested.organizationId);
+    if (operation !== generation) return staleScope();
     if (result.error) return { success: false, message: result.error.message, data: snapshot() };
     workspaces = workspaces.map(item => ({ ...item, active: item.organizationId === requested.organizationId }));
     activeWorkspace = workspaces.find(item => item.active) || null;
+    scopeReady = Boolean(activeWorkspace);
     platformProductContextService?.reconcile?.(activeWorkspace);
     return { success: true, ready: true, message: "Workspace selected.", profile: result.data, data: snapshot() };
   }
 
   async function clearServerSelection() {
+    const operation = invalidateScope();
     const result = await supabaseSharedRepository.clearActiveWorkspace();
-    clear();
+    if (operation === generation) clear();
     return result;
   }
 
   function clear() {
+    invalidateScope();
     workspaces = [];
     activeWorkspace = null;
     platformProductContextService?.clear?.();
@@ -102,5 +134,9 @@ const workspaceService = (() => {
     return Boolean(activeWorkspace?.enabledModules.includes(moduleCode));
   }
 
-  return { loadAuthorized, ensureActive, select, createCustomerWorkspace, enableModule, clearServerSelection, clear, snapshot, hasModule };
+  return {
+    loadAuthorized, ensureActive, select, createCustomerWorkspace, enableModule,
+    clearServerSelection, clear, snapshot, hasModule, onScopeInvalidated,
+    calendarScope: () => ({ generation, workspace: scopeReady ? snapshot().activeWorkspace : null })
+  };
 })();
