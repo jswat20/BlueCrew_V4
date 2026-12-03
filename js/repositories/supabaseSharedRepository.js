@@ -406,6 +406,12 @@ const supabaseSharedRepository = (() => {
       .order("id");
   }
 
+  async function getAuthorizedSharedCalendar({ workspaceId }) {
+    const db = await client();
+    return db.rpc("get_authorized_shared_calendar", { p_workspace_id: workspaceId });
+  }
+
+
   async function getGames() {
     const db = await client();
     return db.from("games")
@@ -835,6 +841,7 @@ const supabaseSharedRepository = (() => {
     copyOwnAvailabilityWeek,
     getLocations,
     getFields,
+    getAuthorizedSharedCalendar,
     getGames,
     getGameAssignments,
     getAssignmentClaims,
