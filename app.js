@@ -4,6 +4,7 @@ let currentPage = "dashboard";
 let currentPageContext = {};
 let sessionRestorationTimers = [];
 let workspaceHomeLogoutPending = false;
+const privateCalendarEditor = typeof privatePersonalCalendarEditor === "undefined" ? null : privatePersonalCalendarEditor;
 const workspaceHomeEntries = new WeakSet();
 const workspaceHomeCalendar = typeof sharedCalendarWorkspaceHomeService === "undefined"
   ? null
@@ -31,6 +32,10 @@ window.BlueCrew.test = {
 };
 
 const pages = {
+  calendar: {
+    title: "Calendar",
+    subtitle: "Private personal events"
+  },
   dashboard: {
     title: "Dashboard",
     subtitle: "Assignments, Schedules, and Activity."
@@ -249,7 +254,7 @@ function initializeApp() {
       const restoredPage = requestedPage && !["login", "forgot-password", "password-recovery"].includes(requestedPage)
         ? requestedPage
         : productIntent.page;
-      const restoredContext = requestedPage
+      const restoredContext = restoredPage === "calendar" ? {} : requestedPage
         ? requestedContext
         : productIntent.productId ? { productId: productIntent.productId } : calendarHomeEntry();
       window.history.replaceState(
@@ -435,6 +440,14 @@ function escapeSharedStateHtml(value) {
 }
 
 function renderPage(page, context = {}) {
+  privateCalendarEditor?.retire();
+  if (page === "calendar") {
+    context = {};
+    const state = window.history.state;
+    if (state?.blueCrewPage === "calendar" && Object.keys(state.context || {}).length) {
+      window.history.replaceState({ blueCrewPage: "calendar", context }, "", window.location.href);
+    }
+  }
   const hostedMode = typeof supabaseClientService !== "undefined" && supabaseClientService.isConfigured();
   const publicAuthPage = ["login", "forgot-password", "password-recovery"].includes(page);
   const workspaceSelectionPage = page === "workspace-selection";
@@ -503,7 +516,10 @@ function renderPage(page, context = {}) {
     return;
   }
 
-  const isAuthorized = publicAuthPage || workspaceSelectionPage || workspaceOnboardingPage || workspaceInvitationPage ||
+  const isAuthorized = page === "calendar"
+    ? Boolean(!workspaceHomeLogoutPending && typeof authorizationService !== "undefined" &&
+      authorizationService.canView?.("calendar") && privateCalendarEditor)
+    : publicAuthPage || workspaceSelectionPage || workspaceOnboardingPage || workspaceInvitationPage ||
     typeof authorizationService === "undefined" ||
     typeof authorizationService.canView !== "function" ||
     authorizationService.canView(page);
@@ -533,7 +549,9 @@ function renderPage(page, context = {}) {
     return;
   }
 
-  const viewHtml = workspaceSelectionPage
+  const viewHtml = page === "calendar"
+    ? privateCalendarEditor.render()
+    : workspaceSelectionPage
     ? renderWorkspaceSelection()
     : workspaceOnboardingPage
       ? renderWorkspaceOnboarding()
@@ -559,6 +577,7 @@ updateMessageBadge();
   if (calendarHome) {
     workspaceHomeCalendar?.mount(context, content.querySelector("[data-calendar-home]"));
   }
+  if (page === "calendar") privateCalendarEditor.mount(content.querySelector("[data-private-calendar]"));
   runPageSetup(page, context);
   requestAnimationFrame(() => enhanceResponsiveSurfaces(content, page));
 }
@@ -595,6 +614,7 @@ function enhanceResponsiveSurfaces(root, page) {
 
 async function logoutFromNavigation() {
   workspaceHomeLogoutPending = true;
+  privateCalendarEditor?.retire();
   workspaceHomeCalendar?.retire();
   try {
     const result = await loginService.logout();
@@ -610,6 +630,7 @@ async function logoutFromNavigation() {
 window.logoutFromNavigation = logoutFromNavigation;
 
 function navigateTo(page, context = {}) {
+  if (page === "calendar") context = {};
   window.history.pushState(
     { blueCrewPage: page, context },
     "",

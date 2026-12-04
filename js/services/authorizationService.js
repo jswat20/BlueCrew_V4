@@ -252,6 +252,18 @@ const authorizationService = (() => {
       return typeof workspaceService !== "undefined" && workspaceService.snapshot().workspaces.length > 0;
     }
 
+    if (normalizedPage === "calendar") {
+      if (typeof supabaseClientService === "undefined" || !supabaseClientService.isConfigured() ||
+          !loginService.isLoggedIn() || typeof workspaceService === "undefined") return false;
+      const account = loginService.getCurrentAccount();
+      const { workspace } = workspaceService.calendarScope();
+      const accountRole = account?.role?.trim()?.toLowerCase();
+      return Boolean(workspace?.organizationId && workspace.status === "approved" &&
+        account?.status === "approved" && account.authUserId && workspace.profileId &&
+        account.id === workspace.profileId && account.organizationId === workspace.organizationId &&
+        accountRole && accountRole === workspace.role?.trim()?.toLowerCase());
+    }
+
     if (DISABLED_PAGES.includes(normalizedPage)) {
       return false;
     }

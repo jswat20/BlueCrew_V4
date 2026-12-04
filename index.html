@@ -33,6 +33,7 @@
           <button type="button" class="nav-group-toggle" id="nav-group-command-toggle" aria-expanded="true" aria-controls="nav-group-command-items"><span>Command</span><span class="nav-group-chevron" aria-hidden="true">⌄</span></button>
           <div class="nav-group-items" id="nav-group-command-items">
           <button type="button" class="nav-link active" data-page="dashboard" data-testid="nav-dashboard">🏠 Dashboard</button>
+          <button type="button" class="nav-link" data-page="calendar" data-testid="nav-calendar" hidden>Calendar</button>
           <button type="button" class="nav-link" data-page="operations-center" data-testid="nav-operations-center">Operations Center</button>
           <button type="button" class="nav-link" data-page="assigner-workbench" data-testid="nav-assigner-workbench">🧰 Assigner Workbench</button>
           <button type="button" class="nav-link" data-page="season-dashboard" data-testid="nav-season-dashboard">📊 Season Dashboard</button>
@@ -130,6 +131,9 @@
 <script src="js/services/sharedCalendarProjectionService.js"></script>
 <script src="js/services/sharedCalendarSourceAdapterService.js"></script>
 <script src="js/services/sharedCalendarWorkspaceHomeService.js"></script>
+<script src="js/repositories/supabasePersonalCalendarRepository.js"></script>
+<script src="js/services/personalCalendarService.js"></script>
+<script src="js/services/personalCalendarBrowserBoundary.js"></script>
 <script src="components/dashboard/index.js"></script>
 <script src="components/crew.js?v=20260814-personnel-data"></script>
 <script src="components/reports.js"></script>
@@ -257,6 +261,7 @@
 <script src="js/ui/operationalMonitoring.js?v=20261128-monitoring"></script>
   <script src="js/ui/presentation.js"></script>
 <script src="js/ui/installHelper.js?v=20260813-install-guidance"></script>
+<script src="js/ui/privatePersonalCalendarEditor.js"></script>
 <script src="app.js?v=20260813-login-registration"></script>
 </body>
 </html>
