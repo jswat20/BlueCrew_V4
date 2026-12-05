@@ -134,7 +134,7 @@ const sharedCalendarAdapterForHome = (() => {
   }
 
   const projectSharedCalendar = takeSharedCalendarProjectionForHome();
-  return workspaceId => loadSharedCalendarProjection(
+  const forHome = workspaceId => loadSharedCalendarProjection(
     { workspaceId, entry: "home", savedDomains: [] },
     {
       readCalendar: request => supabaseSharedRepository.getAuthorizedSharedCalendar(request),
@@ -142,4 +142,12 @@ const sharedCalendarAdapterForHome = (() => {
       projectSharedCalendar
     }
   );
+
+  forHome.forCalendar = async ({ workspaceId, isCurrent, verifySession }) => {
+    if (!isCurrent() || !await verifySession() || !isCurrent()) return fail("calendar_read_failed");
+    const result = await forHome(workspaceId);
+    if (!isCurrent() || !await verifySession() || !isCurrent()) return fail("calendar_read_failed");
+    return result;
+  };
+  return Object.freeze(forHome);
 })();

@@ -28,6 +28,11 @@ const privatePersonalCalendarEditor = (() => {
           <button type="button" class="button button-primary" data-calendar-new disabled>New personal event</button>
         </form>
         <p data-calendar-status role="status" aria-live="polite"></p>
+        <section data-combined-calendar aria-labelledby="combined-calendar-heading" hidden>
+          <h3 id="combined-calendar-heading">Combined Calendar</h3>
+          <p data-combined-status role="status" aria-live="polite"></p>
+          <ul data-combined-items></ul>
+        </section>
         <div data-calendar-list aria-label="Private event list"></div>
         <dialog class="game-hub-completion-dialog" data-calendar-editor aria-labelledby="private-event-editor-title">
           <h3 id="private-event-editor-title"></h3>
@@ -158,8 +163,10 @@ const privatePersonalCalendarEditor = (() => {
 
   function ready(mount) {
     const scope = workspaceService.calendarScope();
+    const account = loginService.getCurrentAccount();
     return active === mount && mount.root.isConnected && scope.generation === mount.generation &&
-      scope.workspace?.organizationId === mount.workspaceId && authorizationService.canView("calendar");
+      scope.workspace?.organizationId === mount.workspaceId && account?.authUserId === mount.user &&
+      account?.id === mount.profileId && authorizationService.canView("calendar");
   }
 
   function retire() {
@@ -167,6 +174,7 @@ const privatePersonalCalendarEditor = (() => {
     if (!mount) return;
     active = null;
     mount.unsubscribeScope();
+    mount.authSubscription?.unsubscribe();
     mount.provider?.retire();
     mount.editor.close();
     mount.confirmation.close();
@@ -201,10 +209,11 @@ const privatePersonalCalendarEditor = (() => {
   }
 
   function draw(mount) {
+    drawCombined(mount);
     mount.list.replaceChildren();
     const disabled = !mount.provider || mount.pending || mount.needsRead || mount.loading;
     mount.create.disabled = disabled;
-    if (!mount.records.length) return;
+    if (mount.operations || !mount.records.length) return;
 
     const list = document.createElement("ul");
     list.style.cssText = "list-style:none;padding-inline-start:0;display:grid;gap:0.75rem";
@@ -234,8 +243,115 @@ const privatePersonalCalendarEditor = (() => {
     mount.list.append(list);
   }
 
+  function drawCombined(mount) {
+    if (!mount.operations) return;
+    const key = id => JSON.stringify([mount.workspaceId, "personal", "event", id]);
+    const records = new Map(mount.records.map(record => [key(record.id), record]));
+    const personal = Array.from(records, ([eventId, { title, timing }]) => ({
+      eventId,
+      sourceDomain: "personal", title, timing
+    }));
+    const { events = [], sources = [], message } = mount.operations;
+    const domains = ["personal", "league", "tournament"];
+    const rows = [...personal, ...events].sort((left, right) => {
+      const a = left.timing;
+      const b = right.timing;
+      return a.startDate.localeCompare(b.startDate) ||
+        Number(b.kind === "all_day") - Number(a.kind === "all_day") ||
+        (a.startTime || "").localeCompare(b.startTime || "") ||
+        domains.indexOf(left.sourceDomain) - domains.indexOf(right.sourceDomain) ||
+        (a.startInstant || "").localeCompare(b.startInstant || "") ||
+        left.eventId.localeCompare(right.eventId);
+    });
+    const statuses = sources.map(({ domain, state }) => {
+      const label = domain === "league" ? "League" : "Tournament";
+      if (state === "unavailable") return `${label} events are unavailable.`;
+      if (state === "empty" || !events.some(event => event.sourceDomain === domain)) {
+        return `No ${label} events in this date window.`;
+      }
+      return `${label} events loaded.`;
+    });
+    const text = message || statuses.join(" ");
+    if (mount.combinedStatus.textContent !== text) mount.combinedStatus.textContent = text;
+    const previousFocus = mount.combinedActions.get(document.activeElement);
+    let nextFocus;
+    mount.combinedActions.clear();
+    mount.combinedItems.replaceChildren(...rows.map(({ title, timing, sourceDomain, eventId }) => {
+      const row = document.createElement("li");
+      row.style.overflowWrap = "anywhere";
+      const heading = document.createElement("strong");
+      heading.textContent = title;
+      const details = document.createElement("p");
+      details.textContent = timing.kind === "local"
+        ? `${timing.startDate} ${timing.startTime} · ${timing.venueTimeZone}` : timingText(timing);
+      row.append(heading, details);
+      if (sourceDomain === "personal") {
+        const record = records.get(eventId);
+        const disabled = !mount.provider || mount.pending || mount.needsRead || mount.loading;
+        const actions = document.createElement("div");
+        actions.className = "form-actions";
+        for (const [label, action] of [["Edit", openEditor], ["Delete", openDelete]]) {
+          const control = button(label, () => action(mount, record), disabled);
+          const focusKey = JSON.stringify([eventId, label]);
+          mount.combinedActions.set(control, focusKey);
+          if (focusKey === previousFocus && !disabled) nextFocus = control;
+          actions.append(control);
+        }
+        row.append(actions);
+      }
+      return row;
+    }));
+    mount.combined.hidden = false;
+    nextFocus?.focus({ preventScroll: true });
+  }
+
+  function adminScope(mount) {
+    const { workspace } = workspaceService.calendarScope();
+    const account = loginService.getCurrentAccount();
+    return ready(mount) && supabaseClientService.isConfigured() && loginService.isLoggedIn() &&
+      authService.isAdmin() && workspace.role === "administrator" && workspace.status === "approved" &&
+      account?.role === "administrator" && account.status === "approved" && Boolean(mount.user) &&
+      Boolean(mount.profileId) && workspace.profileId === mount.profileId &&
+      account.organizationId === mount.workspaceId;
+  }
+
+  function matchesSession(mount, session) {
+    return Boolean(session?.access_token) && session.user?.id === mount.user;
+  }
+
+  async function verifySession(mount) {
+    try {
+      const { data, error } = await mount.client.auth.getSession();
+      if (error) return false;
+      if (matchesSession(mount, data?.session)) return true;
+      if (active === mount) retire();
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  async function loadOperations(mount, window, request) {
+    const isCurrent = () => adminScope(mount) && mount.read === request;
+    let result;
+    try {
+      result = await sharedCalendarAdapterForHome.forCalendar({
+        workspaceId: mount.workspaceId, isCurrent, verifySession: () => verifySession(mount)
+      });
+    } catch {
+      result = null;
+    }
+    if (!isCurrent()) return;
+    mount.operations = result?.ok ? {
+      sources: result.sources,
+      events: result.events.filter(({ timing }) =>
+        timing.startDate >= window.startDate && timing.startDate < window.endDateExclusive)
+    } : { message: "Operational events are unavailable." };
+    drawCombined(mount);
+  }
+
   async function load(mount) {
-    if (!visible(mount) || !mount.provider || mount.pending) return;
+    if (!visible(mount) || mount.pending) return;
     const window = { startDate: mount.from.value, endDateExclusive: mount.to.value };
     const duration = (dateNumber(window.endDateExclusive) - dateNumber(window.startDate)) / day;
     if (!(duration >= 1 && duration <= 93)) {
@@ -246,13 +362,23 @@ const privatePersonalCalendarEditor = (() => {
     const request = ++mount.read;
     mount.loading = true;
     mount.records = [];
+    mount.operations = null;
+    mount.combined.hidden = true;
+    if (adminScope(mount)) {
+      mount.operations = { message: "Loading operational events…" };
+      void loadOperations(mount, window, request);
+    }
     status(mount, "Loading private events…");
     draw(mount);
-    const result = await mount.provider.list({ expectedWorkspaceId: mount.workspaceId, ...window });
+    const result = mount.provider
+      ? await mount.provider.list({ expectedWorkspaceId: mount.workspaceId, ...window })
+      : { ok: false, code: mount.providerError };
+    if (!visible(mount) || request !== mount.read) return;
+    const checked = result.ok && mount.client ? await verifySession(mount) : true;
     if (!visible(mount) || request !== mount.read) return;
     mount.loading = false;
 
-    if (result.ok) {
+    if (result.ok && checked) {
       mount.window = window;
       mount.records = result.data;
       mount.needsRead = false;
@@ -386,7 +512,6 @@ const privatePersonalCalendarEditor = (() => {
     if (!visible(mount)) return;
     setPending(mount, false);
     if (result.ok) {
-      ++mount.read;
       mount.loading = false;
       const changed = result.data;
       mount.records = mount.records.filter(record => record.id !== changed.id);
@@ -502,12 +627,19 @@ const privatePersonalCalendarEditor = (() => {
     retire();
     if (!root || !authorizationService.canView("calendar")) return;
     const scope = workspaceService.calendarScope();
+    if (!scope.workspace) return;
+    const account = loginService.getCurrentAccount();
     const mount = {
       root, generation: scope.generation, workspaceId: scope.workspace.organizationId,
+      user: account?.authUserId, profileId: account?.id,
       read: 0, records: [], loading: false, pending: false, needsRead: false, window: initialWindow(),
       windowForm: root.querySelector("[data-calendar-window]"),
       from: root.querySelector("[name=from]"), to: root.querySelector("[name=until]"),
       status: root.querySelector("[data-calendar-status]"), list: root.querySelector("[data-calendar-list]"),
+      combined: root.querySelector("[data-combined-calendar]"),
+      combinedStatus: root.querySelector("[data-combined-status]"),
+      combinedItems: root.querySelector("[data-combined-items]"),
+      combinedActions: new Map(),
       create: root.querySelector("[data-calendar-new]"), editor: root.querySelector("[data-calendar-editor]"),
       confirmation: root.querySelector("[data-calendar-delete]"), form: root.querySelector("[data-calendar-event]"),
       formStatus: root.querySelector("[data-calendar-form-status]"), deleteStatus: root.querySelector("[data-calendar-delete-status]"),
@@ -519,16 +651,30 @@ const privatePersonalCalendarEditor = (() => {
     mount.to.value = mount.window.endDateExclusive;
     bind(mount);
     status(mount, "Loading private events…");
+    if (supabaseClientService.isConfigured() && mount.user) {
+      try {
+        mount.client = await supabaseClientService.getClient();
+        if (!visible(mount)) return;
+        const { data } = mount.client.auth.onAuthStateChange((event, session) => {
+          if (active === mount && (event === "SIGNED_OUT" || event === "PASSWORD_RECOVERY" ||
+              !matchesSession(mount, session))) retire();
+        });
+        mount.authSubscription = data.subscription;
+        if (!visible(mount)) {
+          mount.authSubscription.unsubscribe();
+          return;
+        }
+      } catch {
+        if (!visible(mount)) return;
+      }
+    }
     const activation = await personalCalendarBrowserBoundary.activate();
     if (!visible(mount)) {
       if (activation.ok) activation.data.retire();
       return;
     }
-    if (!activation.ok) {
-      status(mount, messages[activation.code] || messages.unavailable);
-      return;
-    }
-    mount.provider = activation.data;
+    if (activation.ok) mount.provider = activation.data;
+    else mount.providerError = activation.code;
     await load(mount);
   }
 

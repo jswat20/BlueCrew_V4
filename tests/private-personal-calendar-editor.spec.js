@@ -47,13 +47,34 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(({ A, row, otherId }) => {
     const copy = value => JSON.parse(JSON.stringify(value));
     const rpcNames = new Set(["personal_calendar_create", "personal_calendar_list", "personal_calendar_update", "personal_calendar_delete"]);
-    const control = { calls: [], plans: [], pending: [], records: [row] };
+    const control = {
+      calls: [], plans: [], pending: [], records: [row], operations: [], home: [],
+      operationPlans: [], operationPending: [], unexpected: []
+    };
 
     function decorate(fixture) {
       const client = fixture.client;
       const rpc = client.rpc.bind(client);
+      const from = client.from.bind(client);
+      client.from = table => {
+        if (document.querySelector("[data-calendar-window]")) control.unexpected.push({ operation: "from", table });
+        return from(table);
+      };
       client.rpc = async (name, args) => {
-        if (!rpcNames.has(name)) return rpc(name, args);
+        if (name === "get_authorized_shared_calendar") {
+          if (!document.querySelector("[data-private-calendar]")) {
+            control.home.push({ name, args: copy(args) });
+            return { data: { workspaceId: args.p_workspace_id, sources: [] }, error: null };
+          }
+          control.operations.push({ name, args: copy(args) });
+          const plan = control.operationPlans.shift();
+          if (plan?.hold) return new Promise(resolve => control.operationPending.push(resolve));
+          return copy(plan?.reply ?? { data: { workspaceId: args.p_workspace_id, sources: [] }, error: null });
+        }
+        if (!rpcNames.has(name)) {
+          if (document.querySelector("[data-calendar-window]")) control.unexpected.push({ operation: "rpc", name });
+          return rpc(name, args);
+        }
         control.calls.push({ name, args: copy(args) });
         const plan = control.plans.shift();
         if (plan?.hold) return new Promise(resolve => control.pending.push(resolve));
@@ -93,10 +114,13 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(async ({ page }, testInfo) => {
-  const calls = await page.evaluate(() => window.__privateCalendarFixture?.calls ?? null);
-  if (calls) {
+  const ledger = await page.evaluate(() => {
+    const fixture = window.__privateCalendarFixture;
+    return fixture && { calls: fixture.calls, operations: fixture.operations, home: fixture.home, unexpected: fixture.unexpected };
+  });
+  if (ledger) {
     await writeFile(testInfo.outputPath("private-calendar-rpc-ledger.json"),
-      JSON.stringify({ scenario: testInfo.title.slice(0, 8), calls }, null, 2) + "\n");
+      JSON.stringify({ scenario: testInfo.title.slice(0, 8), ...ledger }, null, 2) + "\n");
   }
 });
 
@@ -144,6 +168,462 @@ const time = (startDate, startTime, endDate, endTime, timeZone, startOffsetSecon
 const timedRecord = (timing, startInstant, endInstant) => ({ ...row, id: otherId, timing: { ...timing, startInstant, endInstant } });
 const save = page => editor(page).getByRole("button", { name: "Save event" }).click();
 const load = page => calendar(page).getByRole("button", { name: "Load events" }).click();
+
+const combined = page => calendar(page).locator("[data-combined-calendar]");
+const operationalCalls = page => page.evaluate(() => window.__privateCalendarFixture.operations);
+const game = (domain, gameDate = "2026-11-01", gameTime = "01:30:00", workspaceId = A) => ({
+  workspaceId, sourceDomain: domain, sourceRecordType: "game", sourceRecordId: id,
+  status: "scheduled", gameDate, gameTime, venueTimeZone: "America/New_York",
+  title: domain === "league" ? "League game" : "Tournament game"
+});
+const source = (domain, records = [game(domain)]) => ({ domain, state: "ready", records });
+const operationalReply = (sources, workspaceId = A) => reply({ workspaceId, sources });
+const planOperations = (page, plan) => page.evaluate(plan =>
+  window.__privateCalendarFixture.operationPlans.push(plan), plan);
+const rpc = workspaceId => ({ name: "get_authorized_shared_calendar", args: { p_workspace_id: workspaceId } });
+const releaseOperations = (page, response) => page.evaluate(response =>
+  window.__privateCalendarFixture.operationPending.shift()(response), response);
+
+test("P0523-01 approved member retains the private list without operations", async ({ page, supabaseAuthApp }) => {
+  await ready(page);
+  await expect(calendar(page)).toContainText(row.title);
+  await expect(combined(page)).toBeHidden();
+  expect(await operationalCalls(page)).toEqual([]);
+  expect(await calls(page)).toHaveLength(1);
+});
+
+test.describe("Combined Calendar administrator", () => {
+  test.use({ supabaseScenario: scenario("administrator") });
+
+  for (const [number, domains] of [["02", ["league"]], ["03", ["tournament"]], ["04", ["league", "tournament"]]]) {
+    test(`P0523-${number} lists only originating entitled sources`, async ({ page, supabaseAuthApp }) => {
+      await planOperations(page, { reply: operationalReply(domains.map(domain => source(domain))) });
+      await ready(page);
+      await expect(combined(page).getByRole("listitem")).toHaveCount(domains.length + 1);
+      for (const domain of ["league", "tournament"]) {
+        const title = game(domain).title;
+        await expect(combined(page).getByText(title, { exact: true })).toHaveCount(Number(domains.includes(domain)));
+        if (!domains.includes(domain)) await expect(combined(page).getByRole("status")).not.toContainText(title.split(" ")[0]);
+      }
+      expect(await operationalCalls(page)).toEqual([rpc(A)]);
+      expect(await calls(page)).toHaveLength(1);
+    });
+  }
+
+  test("P0523-05 an ambiguous active workspace retires both Calendar sources", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await ready(page);
+    await expect(combined(page)).toContainText("League game");
+    await page.evaluate(async () => {
+      window.__supabaseFixture.settings.activeWorkspaceId = null;
+      await workspaceService.loadAuthorized();
+      renderPage("calendar");
+    });
+    await expect(combined(page)).toBeHidden();
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+    expect(await calls(page)).toHaveLength(1);
+  });
+
+  test("P0523-06 SDK subject mismatch prevents both Calendar RPCs", async ({ page, supabaseAuthApp }) => {
+    await expect(nav(page)).toBeVisible();
+    await page.evaluate(() => {
+      const { auth } = window.__supabaseFixture.client;
+      const getSession = auth.getSession.bind(auth);
+      auth.getSession = async () => {
+        const result = await getSession();
+        return { ...result, data: { session: { ...result.data.session, user: { id: "different-subject" } } } };
+      };
+    });
+    await nav(page).click();
+    await expect(calendar(page).locator("[data-calendar-window]")).toHaveCount(0);
+    expect(await operationalCalls(page)).toEqual([]);
+    expect(await calls(page)).toEqual([]);
+  });
+
+  test("P0523-08 a replacement subject cannot receive held creator rows", async ({ page, supabaseAuthApp }) => {
+    await enqueue(page, { hold: true });
+    await planOperations(page, { hold: true });
+    await enter(page);
+    await pending(page);
+    await expect.poll(() => operationalCalls(page)).toEqual([rpc(A)]);
+    await page.evaluate(() => window.__bluecrewAuthCallback("SIGNED_IN", {
+      access_token: "synthetic-replacement", user: { id: "second-calendar-creator" }
+    }));
+    await release(page, reply(ok([row])));
+    await releaseOperations(page, operationalReply([source("league")]));
+    await expect(calendar(page)).not.toContainText(row.title);
+    await expect(calendar(page)).not.toContainText(row.notes);
+    await expect(combined(page)).toBeHidden();
+  });
+
+  test("P0523-09 exact two originating calls and malformed envelopes fail closed", async ({ page, supabaseAuthApp }) => {
+    await enqueue(page, { reply: reply(ok([{ ...row, foreignField: "private extra field" }])) });
+    await planOperations(page, { reply: reply({ workspaceId: A, sources: [], unauthorized: true }) });
+    await enter(page);
+    await expect(status(page)).toContainText("response could not be read");
+    await expect(combined(page).getByRole("status")).toHaveText("Operational events are unavailable.");
+    expect(await calls(page)).toEqual([{ name: "personal_calendar_list", args: { p_request: {
+      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08"
+    } } }]);
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+    expect(await page.evaluate(() => window.__privateCalendarFixture.unexpected)).toEqual([]);
+  });
+
+  test("P0523-08 second approved creator completes a private read in the same workspace", async ({ page, supabaseAuthApp }, testInfo) => {
+    const second = { ...scenario("administrator").profile, id: "profile-second-creator",
+      auth_user_id: "fixture-second-creator", email: "second-creator@example.test" };
+    const secondRow = { ...row, id: otherId, title: "Second creator event", notes: "Second creator notes",
+      location: "Second creator location" };
+    const identity = () => page.evaluate(async () => {
+      const account = loginService.getCurrentAccount();
+      const { data } = await window.__supabaseFixture.client.auth.getSession();
+      return { subject: data.session.user.id, accountSubject: account.authUserId, profile: account.id,
+        workspace: account.organizationId, status: account.status };
+    });
+    await ready(page);
+    await expect(combined(page).getByRole("listitem").locator("strong")).toHaveText([row.title]);
+    const firstIdentity = await identity();
+    expect(firstIdentity).toEqual({ subject, accountSubject: subject, profile: scenario("administrator").profile.id,
+      workspace: A, status: "approved" });
+    await enqueue(page, { hold: true });
+    await load(page);
+    await pending(page);
+    await page.evaluate(async ({ second, secondRow, A }) => {
+      const { settings, client: { auth } } = window.__supabaseFixture;
+      const originalSignIn = auth.signInWithPassword.bind(auth);
+      const originalSession = auth.getSession.bind(auth);
+      let signedInUser;
+      auth.signInWithPassword = async credentials => {
+        const result = await originalSignIn(credentials);
+        if (result.error || credentials.email !== second.email) return result;
+        const workspace = settings.workspaces.find(item => item.organization_id === A);
+        Object.assign(workspace, { profile: second, profile_id: second.id, membership_id: "member-second-creator" });
+        settings.profile = second;
+        settings.activeWorkspaceId = A;
+        window.__privateCalendarFixture.records = [secondRow];
+        signedInUser = { id: second.auth_user_id, email: second.email, user_metadata: {} };
+        return { ...result, data: { user: signedInUser, session: { ...result.data.session, user: signedInUser } } };
+      };
+      auth.getSession = async () => {
+        const result = await originalSession();
+        if (signedInUser && result.data.session) result.data.session = { ...result.data.session, user: signedInUser };
+        return result;
+      };
+      await logoutFromNavigation();
+    }, { second, secondRow, A });
+    await expect(page.getByTestId("page-login")).toBeVisible();
+    await expect(combined(page)).toBeHidden();
+    await page.getByTestId("login-email").fill(second.email);
+    await page.getByTestId("login-password").fill("synthetic-calendar-fixture");
+    await page.getByTestId("login-submit").click();
+    await ready(page);
+    const secondIdentity = await identity();
+    expect(secondIdentity).toEqual({ subject: second.auth_user_id, accountSubject: second.auth_user_id,
+      profile: second.id, workspace: A, status: "approved" });
+    await expect(combined(page).getByRole("listitem").locator("strong")).toHaveText([secondRow.title]);
+    await release(page, reply(ok([row])));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(combined(page).getByRole("listitem").locator("strong")).toHaveText([secondRow.title]);
+    await expect(calendar(page)).not.toContainText(row.title);
+    await expect(combined(page)).not.toContainText(secondRow.notes);
+    await expect(combined(page)).not.toContainText(secondRow.location);
+    const lists = await calls(page);
+    expect(lists).toEqual(Array.from({ length: 3 }, () => ({ name: "personal_calendar_list", args: { p_request: {
+      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08"
+    } } })));
+    await writeFile(testInfo.outputPath("creator-transition.json"), JSON.stringify({
+      firstIdentity, secondIdentity, completedReads: [lists[0], lists[2]], retiredRead: lists[1]
+    }, null, 2) + "\n");
+    await combined(page).screenshot({ path: testInfo.outputPath("second-creator-calendar.png") });
+  });
+
+  test("P0523-07 foreign response remains unavailable and only active workspace is sent", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league", [game("league", undefined, undefined, B)])], B) });
+    await ready(page);
+    await expect(combined(page).getByRole("status")).toHaveText("Operational events are unavailable.");
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+  });
+
+  test("P0523-07 originating authorization denial preserves the independent personal list", async ({ page, supabaseAuthApp }, testInfo) => {
+    const denial = { data: null, error: { code: "42501", message: "calendar_access_denied", details: null, hint: null } };
+    await planOperations(page, { reply: denial });
+    await ready(page);
+    await expect(combined(page).getByRole("status")).toHaveText("Operational events are unavailable.");
+    await expect(combined(page).getByRole("listitem").locator("strong")).toHaveText([row.title]);
+    await expect(combined(page)).not.toContainText(/calendar_access_denied|League|Tournament/);
+    await expect(combined(page).getByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+    expect((await calls(page)).map(call => call.name)).toEqual(["personal_calendar_list"]);
+    expect(await page.evaluate(() => {
+      const { operationPlans, unexpected } = window.__privateCalendarFixture;
+      return { plansRemaining: operationPlans.length, unexpected };
+    })).toEqual({ plansRemaining: 0, unexpected: [] });
+    await writeFile(testInfo.outputPath("originating-denial.json"), JSON.stringify({ rpc: rpc(A), denial }, null, 2) + "\n");
+    await combined(page).screenshot({ path: testInfo.outputPath("originating-denial-calendar.png") });
+  });
+
+  test("P0523-10 combined items omit private fields while the edit dialog retains them", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await ready(page);
+    await expect(combined(page).getByRole("listitem")).toHaveCount(2);
+    await expect(combined(page)).not.toContainText(row.location);
+    await expect(combined(page)).not.toContainText(row.notes);
+    await combined(page).getByRole("button", { name: "Edit" }).click();
+    await expect(editor(page).getByLabel("Location (optional)")).toHaveValue(row.location);
+    await expect(editor(page).getByLabel("Notes (optional)")).toHaveValue(row.notes);
+  });
+
+  test("P0523-11 extra fields and altered fixed labels are rejected", async ({ page, supabaseAuthApp }) => {
+    for (const unexpected of [{ opponent: "Sensitive opponent" }, { title: "Sensitive opponent" }]) {
+      await planOperations(page, { reply: operationalReply([source("league", [{ ...game("league"), ...unexpected }])]) });
+    }
+    await ready(page);
+    await expect(combined(page).getByRole("status")).toHaveText("Operational events are unavailable.");
+    await load(page);
+    await expect.poll(() => operationalCalls(page)).toEqual([rpc(A), rpc(A)]);
+    await expect(combined(page).getByRole("status")).toHaveText("Operational events are unavailable.");
+    await expect(combined(page)).not.toContainText("Sensitive opponent");
+  });
+
+  test("P0523-12 ready sources survive independent unavailability", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league"), { domain: "tournament", state: "unavailable" }]) });
+    await ready(page);
+    await expect(combined(page).getByRole("listitem")).toHaveCount(2);
+    await expect(combined(page).getByRole("status")).toHaveText("League events loaded. Tournament events are unavailable.");
+  });
+
+  test("P0523-13 common error exposes no detail and does not retry", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: { data: null, error: { message: "Sensitive error" } } });
+    await ready(page);
+    await expect(combined(page).getByRole("status")).toHaveText("Operational events are unavailable.");
+    await expect(combined(page)).not.toContainText(/Sensitive error|No League|No Tournament/);
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+  });
+
+  test("P0523-14 private denial leaves operational rows available", async ({ page, supabaseAuthApp }) => {
+    await mock(page, fail("denied"));
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await enter(page);
+    await expect(status(page)).toContainText("do not have access");
+    await expect(combined(page).getByRole("listitem")).toHaveCount(1);
+    await expect(combined(page)).toContainText("League game");
+  });
+
+  test("P0523-15 confirmed empty, denial, unavailability and omission remain distinct", async ({ page, supabaseAuthApp }) => {
+    await mock(page, fail("denied"));
+    await planOperations(page, { reply: operationalReply([
+      { domain: "league", state: "empty" }, { domain: "tournament", state: "unavailable" }
+    ]) });
+    await planOperations(page, { reply: operationalReply([{ domain: "league", state: "empty" }]) });
+    await enter(page);
+    await expect(status(page)).toContainText("do not have access");
+    await expect(combined(page).getByRole("status")).toHaveText("No League events in this date window. Tournament events are unavailable.");
+    await load(page);
+    await expect(combined(page).getByRole("status")).toHaveText("No League events in this date window.");
+  });
+
+  test("P0523-17 and P0523-20 preserve civil ordering and personal fold instants", async ({ page, supabaseAuthApp }) => {
+    const first = timedRecord(time("2026-11-01", "01:30:00", "2026-11-01", "01:45:00", "America/New_York", -14400, -14400),
+      "2026-11-01T05:30:00Z", "2026-11-01T05:45:00Z");
+    const second = timedRecord(time("2026-11-01", "01:30:00", "2026-11-01", "01:45:00", "America/New_York", -18000, -18000),
+      "2026-11-01T06:30:00Z", "2026-11-01T06:45:00Z");
+    await mock(page, ok([{ ...second, id: "05220000-0000-4000-8000-000000000000", title: "Second fold" }, row, { ...first, title: "First fold" }]));
+    await planOperations(page, { reply: operationalReply([source("tournament"), source("league")]) });
+    await ready(page);
+    const rows = combined(page).getByRole("listitem");
+    await expect(rows.locator("strong")).toHaveText([row.title, "First fold", "Second fold", "League game", "Tournament game"]);
+    await expect(rows.nth(1)).toContainText("2026-11-01T05:30:00Z");
+    await expect(rows.nth(2)).toContainText("2026-11-01T06:30:00Z");
+    await expect(rows.nth(3)).toHaveText("League game2026-11-01 01:30:00 · America/New_York");
+    const nonHour = timedRecord(time("2026-03-08", "09:00:00", "2026-03-08", "10:00:00", "Asia/Kathmandu", 20700, 20700),
+      "2026-03-08T03:15:00Z", "2026-03-08T04:15:00Z");
+    await mock(page, ok([nonHour]));
+    await planOperations(page, { reply: operationalReply([source("league", [game("league", "2026-03-08", "02:30:00")])]) });
+    await calendar(page).getByLabel("From").fill("2026-03-08");
+    await calendar(page).getByLabel("Until (exclusive)").fill("2026-03-10");
+    await load(page);
+    await expect(rows.first()).toHaveText("League game2026-03-08 02:30:00 · America/New_York");
+    await expect(rows.nth(1)).toContainText("+05:45");
+    await expect(rows.nth(1)).toContainText("2026-03-08T03:15:00Z");
+  });
+
+  test("P0523-19 spanning personal all-day event keeps its literal start and exclusive end", async ({ page, supabaseAuthApp }) => {
+    await mock(page, ok([{ ...row, timing: { ...allDay, startDate: "2026-10-30" } }]));
+    await ready(page);
+    await expect(combined(page)).toContainText("All day · 2026-10-30 to 2026-11-02 (end exclusive)");
+    expect((await calls(page))[0].args.p_request).toEqual({
+      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08"
+    });
+  });
+
+  test("P0523-16 shared identifiers retain all three source identities", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("tournament"), source("league")]) });
+    await ready(page);
+    await expect(combined(page).getByRole("listitem").locator("strong")).toHaveText([row.title, "League game", "Tournament game"]);
+    await expect(combined(page)).not.toContainText(id);
+    await expect(combined(page).getByRole("button", { name: "Edit" })).toHaveCount(1);
+  });
+
+  test("P0523-18 operational dates use half-open civil filtering", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league", [
+      game("league"),
+      { ...game("league", "2026-11-07"), sourceRecordId: otherId },
+      { ...game("league", "2026-11-08"), sourceRecordId: "05220000-0000-4000-8000-000000000099" }
+    ])]) });
+    await ready(page);
+    await expect(combined(page).getByText("League game", { exact: true })).toHaveCount(2);
+    await expect(combined(page)).toContainText("2026-11-07");
+    await expect(combined(page)).not.toContainText("2026-11-08");
+  });
+
+  test("P0523-21 stale window results cannot replace newer rows or statuses", async ({ page, supabaseAuthApp }) => {
+    await enqueue(page, { hold: true });
+    await planOperations(page, { hold: true });
+    await enter(page);
+    await pending(page);
+    await expect.poll(() => operationalCalls(page)).toEqual([rpc(A)]);
+    await calendar(page).getByLabel("From").fill("2026-11-02");
+    await mock(page, ok([]));
+    await planOperations(page, { reply: operationalReply([source("tournament", [game("tournament", "2026-11-02")])]) });
+    await load(page);
+    await expect(combined(page)).toContainText("Tournament game");
+    await release(page, reply(ok([row])));
+    await releaseOperations(page, operationalReply([source("league")]));
+    await expect(combined(page).getByRole("listitem")).toHaveCount(1);
+    await expect(combined(page).getByRole("status")).toHaveText("Tournament events loaded.");
+    await expect(status(page)).toHaveText("No private events in this date window.");
+  });
+
+  for (const [number, action] of [["22", "switch"], ["23", "return"], ["24", "route"], ["25", "signout"]]) {
+    test(`P0523-${number} retires pending sources on ${action}`, async ({ page, supabaseAuthApp }) => {
+      await enqueue(page, { hold: true });
+      await planOperations(page, { hold: true });
+      await enter(page);
+      await pending(page);
+      await expect.poll(() => operationalCalls(page)).toEqual([rpc(A)]);
+      if (action === "switch" || action === "return") await switchTo(page, B);
+      if (action === "return") await switchTo(page, A);
+      if (action === "route") await page.getByTestId("nav-dashboard").click();
+      if (action === "signout") await page.evaluate(() => logoutFromNavigation());
+      if (action === "return") {
+        await mock(page, ok([]));
+        await planOperations(page, { reply: operationalReply([source("tournament")]) });
+        if (!await combined(page).isVisible()) await enter(page);
+        else await load(page);
+        await expect(combined(page)).toContainText("Tournament game");
+      }
+      await release(page, reply(ok([{ ...row, title: "Retired personal row" }])));
+      await releaseOperations(page, operationalReply([source("league")]));
+      await expect(page.getByText("Retired personal row", { exact: true })).toHaveCount(0);
+      await expect(combined(page).getByText("League game", { exact: true })).toHaveCount(0);
+    });
+  }
+
+  test("P0523-26 and P0523-29 private mutations preserve operational rows and dispatch no operational writes", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await ready(page);
+    await newEvent(page, "New combined private event");
+    await save(page);
+    await expect(combined(page)).toContainText("New combined private event");
+    const created = combined(page).getByRole("listitem").filter({ hasText: "New combined private event" });
+    await created.getByRole("button", { name: "Edit" }).click();
+    await editor(page).getByLabel("Title", { exact: true }).fill("Updated combined private event");
+    await save(page);
+    const updated = combined(page).getByRole("listitem").filter({ hasText: "Updated combined private event" });
+    await updated.getByRole("button", { name: "Delete" }).click();
+    await confirmation(page).getByRole("button", { name: "Delete event" }).click();
+    await expect(updated).toHaveCount(0);
+    await expect(combined(page)).toContainText("League game");
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+    const ledger = await calls(page);
+    expect(ledger.map(({ name }) => name)).toEqual([
+      "personal_calendar_list", "personal_calendar_create", "personal_calendar_update", "personal_calendar_delete"
+    ]);
+    expect(ledger[2].args.p_request.expectedRevision).toBe(1);
+    expect(ledger[3].args.p_request.expectedRevision).toBe(2);
+  });
+
+  test("P0523-27 a reserved conflicting private write requires explicit reconciliation", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await ready(page);
+    await combined(page).getByRole("button", { name: "Edit" }).click();
+    await enqueue(page, { hold: true });
+    await save(page);
+    await pending(page);
+    await editor(page).locator("form").evaluate(form => form.dispatchEvent(new SubmitEvent("submit", { cancelable: true })));
+    await release(page, reply(fail("revision_conflict")));
+    await expect(status(page)).toContainText("This event changed");
+    await expect(combined(page)).toContainText("League game");
+    expect((await calls(page)).map(({ name }) => name)).toEqual(["personal_calendar_list", "personal_calendar_update"]);
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+  });
+
+  test("P0523-28 unknown writes and confirmed density retain independent operational rows", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await ready(page);
+    await newEvent(page);
+    await enqueue(page, { reply: { data: null, error: { message: "write response lost" } } });
+    await save(page);
+    await expect(status(page)).toContainText("result of your change is unknown");
+    await expect(combined(page)).toContainText("League game");
+    expect(await calls(page)).toHaveLength(2);
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+    const dense = Array.from({ length: 200 }, (_, index) => ({
+      ...row, id: `05220000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`
+    }));
+    await mock(page, ok(dense));
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await load(page);
+    await expect(createButton(page)).toBeEnabled();
+    await newEvent(page);
+    await save(page);
+    await expect(status(page)).toContainText("Private event saved. Too many events match.");
+    await expect(combined(page).getByRole("listitem")).toHaveCount(1);
+    await expect(combined(page)).toContainText("League game");
+    expect(await operationalCalls(page)).toEqual([rpc(A), rpc(A)]);
+  });
+
+  test("P0523-30 genuine Workspace Home remains a separate consumer after Calendar", async ({ page, supabaseAuthApp }) => {
+    const preview = page.locator("[data-calendar-home]");
+    const homeStatus = preview.getByRole("status");
+    const before = "No calendar sources are available to this workspace.";
+    await expect(homeStatus).toHaveText(before);
+    await planOperations(page, { reply: operationalReply([source("league")]) });
+    await ready(page);
+    await expect(combined(page)).toContainText("League game");
+    await page.getByTestId("nav-dashboard").click();
+    await expect(preview.getByRole("heading", { name: "Calendar preview" })).toBeVisible();
+    await expect(homeStatus).toHaveText(before);
+    expect(await operationalCalls(page)).toEqual([rpc(A)]);
+    const homeCalls = await page.evaluate(() => window.__privateCalendarFixture.home);
+    expect(homeCalls).toEqual([rpc(A), rpc(A)]);
+  });
+
+  test("P0523-32 announces operational loading and preserves keyboard editing", async ({ page, supabaseAuthApp }) => {
+    await planOperations(page, { hold: true });
+    await ready(page);
+    await expect(combined(page).getByRole("status")).toHaveText("Loading operational events…");
+    await expect.poll(() => operationalCalls(page)).toEqual([rpc(A)]);
+    const edit = combined(page).getByRole("button", { name: "Edit" });
+    await edit.focus();
+    await releaseOperations(page, operationalReply([source("league")]));
+    await expect(combined(page).getByRole("status")).toHaveText("League events loaded.");
+    await expect(edit).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(editor(page).getByLabel("Title", { exact: true })).toBeFocused();
+  });
+
+  for (const [label, width] of [["desktop", 1280], ["mobile", 390]]) {
+    test(`P0523-31 mixed Calendar on ${label}`, async ({ page, supabaseAuthApp }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 });
+      await planOperations(page, { reply: operationalReply([source("tournament"), source("league")]) });
+      await ready(page);
+      await expect(combined(page).getByRole("listitem")).toHaveCount(3);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.screenshot({ path: testInfo.outputPath(`combined-calendar-${label}.png`), fullPage: true });
+    });
+  }
+});
 
 async function switchTo(page, workspace) {
   await page.getByTestId("workspace-switcher-select").selectOption(workspace);
