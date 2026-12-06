@@ -23,6 +23,39 @@ const privatePersonalCalendarEditor = (() => {
     return `
       <section class="page-section" data-private-calendar aria-labelledby="private-calendar-heading">
         <h2 id="private-calendar-heading">Private personal events</h2>
+        <style>
+          [data-calendar-layout] { display: grid; gap: 1rem; align-items: start; }
+          [data-calendar-main] { min-width: 0; }
+          [data-mini-month] { box-sizing: border-box; width: min(100%, 17rem); padding: .65rem; }
+          [data-mini-month-toolbar] { display: flex; align-items: center; justify-content: space-between; gap: .3rem; }
+          [data-mini-month-toolbar] .button { min-width: 2rem; padding: .3rem .5rem; }
+          [data-mini-month-title] { margin: 0; font-size: 1rem; }
+          [data-mini-month-days] {
+            display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+            gap: .15rem; margin-top: .4rem; text-align: center;
+          }
+          [data-mini-month-day] {
+            min-width: 0; min-height: 2rem; padding: .15rem; font-size: .8rem;
+            border-color: transparent;
+          }
+          [data-mini-month-day][aria-pressed="true"] { border-color: currentColor; font-weight: 700; }
+          [data-mini-month-day][data-adjacent]:not([aria-pressed="true"]) { opacity: .7; }
+          @media (min-width: 1051px) {
+            [data-calendar-layout]:has([data-mini-month]:not([hidden])) {
+              grid-template-columns: 17rem minmax(0, 1fr);
+            }
+          }
+        </style>
+        <div data-calendar-layout>
+          <aside class="panel" data-mini-month aria-label="Mini-month" hidden>
+            <div data-mini-month-toolbar>
+              <button type="button" class="button button-secondary" data-mini-month-prev aria-label="Previous mini-month">‹</button>
+              <h3 data-mini-month-title aria-live="polite"></h3>
+              <button type="button" class="button button-secondary" data-mini-month-next aria-label="Next mini-month">›</button>
+            </div>
+            <div data-mini-month-days role="group" aria-label="Mini-month dates"></div>
+          </aside>
+          <div data-calendar-main>
         <div class="form-actions" data-calendar-presentation aria-label="Calendar presentation">
           <label>View <select data-calendar-view>${views.map(view =>
             `<option value="${view}">${view[0].toUpperCase() + view.slice(1)}</option>`).join("")}</select></label>
@@ -53,6 +86,8 @@ const privatePersonalCalendarEditor = (() => {
           <ul data-combined-items></ul>
         </section>
         <div data-calendar-list aria-label="Private event list"></div>
+          </div>
+        </div>
         <dialog class="game-hub-completion-dialog" data-calendar-editor aria-labelledby="private-event-editor-title">
           <h3 id="private-event-editor-title"></h3>
           <form data-calendar-event novalidate>
@@ -189,12 +224,106 @@ const privatePersonalCalendarEditor = (() => {
     // The last in-domain date is a valid exclusive query end, not a selectable grid cell.
     mount.anchor = civilDate(anchor) >= window.endDateExclusive
       ? shifted(new Date(window.endDateExclusive), -1) : anchor;
+    mount.miniMonth.anchor = monthStart(mount.anchor);
     mount.presentation = presentation;
     mount.presentationQuery = window;
     mount.manualWindow = false;
     mount.from.value = window.startDate;
     mount.to.value = window.endDateExclusive;
     return load(mount);
+  }
+
+  function monthStart(date, offset = 0) {
+    return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + offset, 1));
+  }
+
+  function focusMiniMonthDay(grid, target) {
+    if (!target || target.disabled) return;
+    const previous = grid.querySelector('[tabindex="0"]');
+    if (previous) previous.tabIndex = -1;
+    target.tabIndex = 0;
+    target.focus({ preventScroll: true });
+  }
+
+  function drawMiniMonth(mount) {
+    const { miniMonth } = mount;
+    miniMonth.panel.hidden = mount.mobile.matches;
+    if (mount.mobile.matches) return;
+
+    const selected = civilDate(mount.anchor);
+    if (miniMonth.selected !== selected) {
+      miniMonth.anchor = monthStart(mount.anchor);
+      miniMonth.selected = selected;
+    }
+    const month = civilDate(miniMonth.anchor);
+    const signature = [month, selected, mount.mode, mount.week.weekday, mount.pending].join("/");
+    if (signature === miniMonth.signature) return;
+    miniMonth.signature = signature;
+
+    const { grid, previous, next, anchor } = miniMonth;
+    const bounds = presentationWindow(anchor, "month", mount.week.weekday);
+    const focus = grid.contains(document.activeElement) ? document.activeElement.dataset.miniMonthDay : null;
+    const title = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
+    miniMonth.title.textContent = title.format(anchor);
+    previous.disabled = civilDate(monthStart(anchor, -1)) < earliest;
+    next.disabled = civilDate(monthStart(anchor, 1)) >= latest;
+
+    const headers = weekdays.map((_, index) => {
+      const heading = document.createElement("abbr");
+      const name = weekdays[(mount.week.weekday + index) % weekdays.length];
+      heading.textContent = name.slice(0, 2);
+      heading.title = name;
+      return heading;
+    });
+    const dates = [];
+    for (let cursor = new Date(bounds.startDate);
+      civilDate(cursor) < bounds.endDateExclusive; cursor = shifted(cursor, 1)) {
+      const date = civilDate(cursor);
+      const disabled = mount.pending || date < earliest || date >= latest ||
+        !queryWindow(cursor, mount.mode, presentationWindow(cursor, mount.mode, mount.week.weekday));
+      const control = button(String(cursor.getUTCDate()), () => {
+        if (!visible(mount) || mount.pending || mount.mobile.matches) return;
+        void applyPresentation(mount, new Date(date));
+        focusMiniMonthDay(grid, grid.querySelector(`[data-mini-month-day="${date}"]`));
+      }, disabled);
+      control.dataset.miniMonthDay = date;
+      if (!date.startsWith(month.slice(0, 7))) control.dataset.adjacent = "";
+      control.setAttribute("aria-label", `Choose date ${date}`);
+      control.setAttribute("aria-pressed", String(date === selected));
+      control.tabIndex = -1;
+      dates.push(control);
+    }
+    grid.replaceChildren(...headers, ...dates);
+    const target = dates.find(control => !control.disabled && control.dataset.miniMonthDay === (focus || selected)) ||
+      dates.find(control => !control.disabled && !control.hasAttribute("data-adjacent"));
+    if (target) target.tabIndex = 0;
+    if (focus) focusMiniMonthDay(grid, target);
+  }
+
+  function bindMiniMonth(mount) {
+    const { miniMonth } = mount;
+    for (const [control, direction, other] of [
+      [miniMonth.previous, -1, miniMonth.next], [miniMonth.next, 1, miniMonth.previous]
+    ]) {
+      control.addEventListener("click", () => {
+        if (!visible(mount) || mount.mobile.matches || control.disabled) return;
+        miniMonth.anchor = monthStart(miniMonth.anchor, direction);
+        drawMiniMonth(mount);
+        if (control.disabled) other.focus();
+      });
+    }
+    miniMonth.grid.addEventListener("keydown", event => {
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+      if (!step || !event.target.hasAttribute("data-mini-month-day")) return;
+      event.preventDefault();
+      const dates = Array.from(miniMonth.grid.querySelectorAll("[data-mini-month-day]"));
+      for (let index = dates.indexOf(event.target) + step; index >= 0 && index < dates.length; index += step) {
+        if (!dates[index].disabled) {
+          focusMiniMonthDay(miniMonth.grid, dates[index]);
+          break;
+        }
+      }
+    });
   }
 
   function preferenceEnvelope(data) {
@@ -411,6 +540,7 @@ const privatePersonalCalendarEditor = (() => {
   }
 
   function drawCombined(mount) {
+    drawMiniMonth(mount);
     const key = id => JSON.stringify([mount.workspaceId, "personal", "event", id]);
     const records = new Map(mount.records.map(record => [key(record.id), record]));
     const personal = Array.from(records, ([eventId, { title, timing }]) => ({
@@ -754,6 +884,7 @@ const privatePersonalCalendarEditor = (() => {
 
   function setPending(mount, pending) {
     mount.pending = pending;
+    drawMiniMonth(mount);
     mount.editor.querySelector("fieldset").disabled = pending;
     mount.editor.querySelector("[type=submit]").disabled = pending;
     mount.editor.querySelector("[data-calendar-cancel]").disabled = pending;
@@ -905,6 +1036,11 @@ const privatePersonalCalendarEditor = (() => {
       user: account?.authUserId, profileId: account?.id,
       read: 0, records: [], loading: false, pending: false, needsRead: false,
       anchor: today(), mobile: matchMedia("(max-width: 640px)"),
+      miniMonth: {
+        panel: root.querySelector("[data-mini-month]"), grid: root.querySelector("[data-mini-month-days]"),
+        title: root.querySelector("[data-mini-month-title]"), previous: root.querySelector("[data-mini-month-prev]"),
+        next: root.querySelector("[data-mini-month-next]")
+      },
       windowForm: root.querySelector("[data-calendar-window]"),
       from: root.querySelector("[name=from]"), to: root.querySelector("[name=until]"),
       status: root.querySelector("[data-calendar-status]"), list: root.querySelector("[data-calendar-list]"),
@@ -938,6 +1074,7 @@ const privatePersonalCalendarEditor = (() => {
     root.querySelector("[data-calendar-next]").addEventListener("click", () => void applyPresentation(mount, adjacentAnchor(mount, 1)));
     root.querySelector("[data-calendar-today]").addEventListener("click", () => void applyPresentation(mount, today()));
     bind(mount);
+    bindMiniMonth(mount);
     status(mount, "Loading private events…");
     if (supabaseClientService.isConfigured() && mount.user) {
       try {

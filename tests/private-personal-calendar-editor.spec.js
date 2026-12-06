@@ -1543,3 +1543,210 @@ test("P0524R1 C5-08 Day Week and Agenda respect the upper query boundary", async
     });
   }
 });
+
+
+const miniMonth = page => calendar(page).getByRole("complementary", { name: "Mini-month" });
+const miniDay = (page, date) => miniMonth(page).getByRole("button", { name: `Choose date ${date}`, exact: true });
+const miniDays = page => miniMonth(page).locator("[data-mini-month-day]");
+const miniNext = page => miniMonth(page).getByRole("button", { name: "Next mini-month", exact: true });
+const miniPrevious = page => miniMonth(page).getByRole("button", { name: "Previous mini-month", exact: true });
+const miniTitle = page => miniMonth(page).locator("[data-mini-month-title]");
+async function seedMiniMonth(page, view, weekday) {
+  await page.evaluate(({ A, view, weekday }) => {
+    window.__privateCalendarFixture.preferences[A] = { view, week_start_override: weekday, revision: 1 };
+  }, { A, view, weekday });
+}
+
+test("MN-01 MN-02 desktop mini-month browsing stays local and keys select in the current view",
+  async ({ page, supabaseAuthApp }, testInfo) => {
+    await seedMiniMonth(page, "month", 0);
+    await ready(page);
+    const history = await page.evaluate(() => history.state);
+    await expect(miniMonth(page)).toBeVisible();
+    await expect(miniDays(page)).toHaveCount(35);
+    await expect(miniDay(page, "2026-11-01")).toHaveAttribute("aria-pressed", "true");
+    await expect(miniMonth(page).locator("abbr")).toHaveText(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]);
+    await miniMonth(page).screenshot({ path: testInfo.outputPath("mini-month-desktop.png") });
+    const prior = await calls(page);
+    await miniNext(page).press("Enter");
+    await expect(miniTitle(page)).toContainText("2026");
+    await expect(miniDay(page, "2026-12-01")).toBeVisible();
+    await expect(miniNext(page)).toBeFocused();
+    await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-11-01");
+    expect(await calls(page)).toEqual(prior);
+    await calendar(page).getByRole("button", { name: "Today", exact: true }).click();
+    await expect(miniDay(page, "2026-11-01")).toHaveAttribute("aria-pressed", "true");
+    await miniNext(page).click();
+    const beforeSelection = await calls(page);
+    await miniDay(page, "2026-12-01").focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(miniDay(page, "2026-12-08")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(miniDay(page, "2026-12-09")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(miniDay(page, "2026-12-09")).toBeFocused();
+    await expect(miniDay(page, "2026-12-09")).toHaveAttribute("aria-pressed", "true");
+    await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-11-29");
+    await expect(viewSelect(page)).toHaveValue("month");
+    expect(await calls(page)).toEqual([...beforeSelection, { name: "personal_calendar_list", args: {
+      p_request: { expectedWorkspaceId: A, startDate: "2026-11-29", endDateExclusive: "2027-01-03" }
+    } }]);
+    expect(await preferenceWrites(page)).toEqual([]);
+    expect(await page.evaluate(() => history.state)).toEqual(history);
+  });
+
+for (const [mode, startDate, endDateExclusive] of [
+  ["week", "2026-11-08", "2026-11-15"],
+  ["day", "2026-11-11", "2026-11-12"],
+  ["agenda", "2026-11-08", "2026-11-15"]
+]) {
+  test(`MN-02 mini-month selects an exact civil date in saved ${mode}`, async ({ page, supabaseAuthApp }) => {
+    await seedMiniMonth(page, mode, 0);
+    await ready(page);
+    await expect(viewSelect(page)).toHaveValue(mode);
+    await miniDay(page, "2026-11-11").click();
+    await expect(miniDay(page, "2026-11-11")).toBeFocused();
+    await expect(miniDay(page, "2026-11-11")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-calendar-dates]")).toHaveAttribute("data-view", mode);
+    expect((await calls(page)).at(-1).args.p_request).toEqual({ expectedWorkspaceId: A, startDate, endDateExclusive });
+    expect(await preferenceWrites(page)).toEqual([]);
+  });
+}
+
+for (const [source, weekday, first] of [
+  ["locale_default", null, "2026-10-26"],
+  ["explicit_override", 3, "2026-10-28"],
+  ["fallback_sunday", null, "2026-11-01"]
+]) {
+  test(`MN-03 mini-month inherits ${source}`, async ({ page, supabaseAuthApp }) => {
+    await page.evaluate(({ source }) => {
+      Object.defineProperty(navigator, "languages", { value: ["en-GB"] });
+      if (source === "fallback_sunday") {
+        Object.defineProperty(Intl.Locale.prototype, "getWeekInfo", { value: undefined, configurable: true });
+        Object.defineProperty(Intl.Locale.prototype, "weekInfo", { value: undefined, configurable: true });
+      }
+    }, { source });
+    await seedMiniMonth(page, "month", weekday);
+    await ready(page);
+    await expect(weekOrigin(page)).toHaveAttribute("data-provenance", source);
+    await expect(miniDays(page).first()).toHaveAttribute("data-mini-month-day", first);
+    expect(await preferenceWrites(page)).toEqual([]);
+  });
+}
+
+for (const [edge, year, month, day, disabled, canSelect, first, until] of [
+  ["lower", 1900, 0, 1, ["1899-12-31"], "1900-01-15", "1900-01-01", "1900-02-04"],
+  ["upper", 2199, 11, 31, ["2199-12-31", "2200-01-01"], "2199-12-15", "2199-12-01", "2199-12-31"]
+]) {
+  test(`MN-04 ${edge} structural dates never initiate an event query`, async ({ page, supabaseAuthApp }) => {
+    await page.clock.setFixedTime(new Date(year, month, day, 12));
+    await seedMiniMonth(page, "month", 0);
+    await ready(page);
+    await expect(miniDays(page)).toHaveCount(35);
+    await expect(edge === "lower" ? miniPrevious(page) : miniNext(page)).toBeDisabled();
+    const before = await calls(page);
+    for (const date of disabled) {
+      await expect(miniDay(page, date)).toBeDisabled();
+      await miniDay(page, date).evaluate(control => control.click());
+    }
+    expect(await calls(page)).toEqual(before);
+    await miniDay(page, canSelect).click();
+    await expect(miniDay(page, canSelect)).toHaveAttribute("aria-pressed", "true");
+    expect((await calls(page)).at(-1).args.p_request).toEqual({
+      expectedWorkspaceId: A, startDate: first, endDateExclusive: until
+    });
+    expect(await preferenceWrites(page)).toEqual([]);
+  });
+}
+
+for (const [year, month, day, count, date] of [
+  [2026, 1, 15, 28, "2026-02-15"], [2026, 4, 15, 42, "2026-05-15"], [2028, 1, 29, 35, "2028-02-29"]
+]) {
+  test(`MN-04 mini-month civil grid ${year}-${month + 1} has ${count} dates`, async ({ page, supabaseAuthApp }) => {
+    await page.clock.setFixedTime(new Date(year, month, day, 12));
+    await seedMiniMonth(page, "month", 0);
+    await ready(page);
+    await expect(miniDays(page)).toHaveCount(count);
+    await expect(miniDay(page, date)).toHaveAttribute("aria-pressed", "true");
+    if (month === 4) {
+      await miniDay(page, "2026-04-30").click();
+      await expect(miniDay(page, "2026-04-30")).toBeFocused();
+      await expect(miniDay(page, "2026-04-30")).toHaveAttribute("aria-pressed", "true");
+      await expect(viewSelect(page)).toHaveValue("month");
+    }
+    expect(await preferenceWrites(page)).toEqual([]);
+  });
+}
+
+test("MN-05 mini-month selection retains creator controls and does not grant operational access", async ({ page, supabaseAuthApp }) => {
+  await seedMiniMonth(page, "day", 0);
+  await ready(page);
+  await expect(calendar(page)).toContainText(row.title);
+  await expect(calendar(page).getByRole("button", { name: "Edit", exact: true })).toBeEnabled();
+  await miniDay(page, "2026-11-02").click();
+  await expect(calendar(page)).not.toContainText(row.title);
+  await miniDay(page, "2026-11-01").click();
+  await expect(calendar(page).getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => window.__privateCalendarFixture.operations)).toEqual([]);
+  expect((await calls(page)).every(call => call.name === "personal_calendar_list")).toBe(true);
+  expect(await preferenceWrites(page)).toEqual([]);
+});
+
+test("MN-06 mini-month hides on mobile and retired workspace selection cannot leak", async ({ page, supabaseAuthApp }, info) => {
+  await seedMiniMonth(page, "week", 0);
+  await ready(page);
+  await expect(viewSelect(page)).toHaveValue("week");
+  await enqueue(page, { hold: true });
+  await miniDay(page, "2026-11-15").click();
+  await pending(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(miniMonth(page)).toBeHidden();
+  await expect(dateCells(page)).toHaveCount(7);
+  await expect(viewSelect(page)).toHaveValue("week");
+  await page.screenshot({ path: info.outputPath("calendar-mobile-no-mini-month.png") });
+  await switchTo(page, B);
+  await ready(page);
+  await release(page, reply(ok([{ ...row, title: "Retired mini-month selection" }])));
+  await expect(calendar(page)).not.toContainText("Retired mini-month selection");
+  await expect(dateCells(page)).toHaveCount(7);
+  expect((await calls(page)).at(-1).args.p_request.expectedWorkspaceId).toBe(B);
+  expect(await preferenceWrites(page)).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await expect(miniMonth(page)).toBeVisible();
+  await expect(miniDay(page, "2026-11-01")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("MN-07 Calendar mini-month stays out of Workspace Home and Schedule", async ({ page, supabaseAuthApp }) => {
+  await expect(page.getByTestId("nav-dashboard")).toBeVisible();
+  await expect(page.locator("[data-mini-month]")).toHaveCount(0);
+  await ready(page);
+  await expect(miniMonth(page)).toBeVisible();
+  await page.getByTestId("nav-schedule").click();
+  await expect(page.getByTestId("page-schedule")).toBeVisible();
+  await expect(page.locator("[data-mini-month]")).toHaveCount(0);
+  await page.getByTestId("nav-dashboard").click();
+  await expect(page.locator("[data-mini-month]")).toHaveCount(0);
+  expect(await preferenceWrites(page)).toEqual([]);
+});
+
+
+test("MN-04 saved Week keeps incomplete upper week dates disabled in the mini-month", async ({ page, supabaseAuthApp }) => {
+  await page.clock.setFixedTime(new Date(2199, 11, 31, 12));
+  await seedMiniMonth(page, "week", 0);
+  await ready(page);
+  await expect(viewSelect(page)).toHaveValue("week");
+  await expect(miniDay(page, "2199-12-24")).toHaveAttribute("aria-pressed", "true");
+  const before = await calls(page);
+  for (const date of ["2199-12-29", "2199-12-30", "2199-12-31"]) {
+    await expect(miniDay(page, date)).toBeDisabled();
+    await miniDay(page, date).evaluate(control => control.click());
+  }
+  expect(await calls(page)).toEqual(before);
+  await miniDay(page, "2199-12-28").click();
+  await expect(miniDay(page, "2199-12-28")).toHaveAttribute("aria-pressed", "true");
+  await expect(dateCells(page)).toHaveCount(7);
+  expect((await calls(page)).at(-1).args.p_request).toEqual({
+    expectedWorkspaceId: A, startDate: "2199-12-22", endDateExclusive: "2199-12-29"
+  });
+  expect(await preferenceWrites(page)).toEqual([]);
+});
