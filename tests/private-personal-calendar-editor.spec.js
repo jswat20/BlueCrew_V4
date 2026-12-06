@@ -46,10 +46,11 @@ test.beforeEach(async ({ page }) => {
   });
   await page.addInitScript(({ A, row, otherId }) => {
     const copy = value => JSON.parse(JSON.stringify(value));
+    const reply = data => ({ data, error: null });
     const rpcNames = new Set(["personal_calendar_create", "personal_calendar_list", "personal_calendar_update", "personal_calendar_delete"]);
     const control = {
       calls: [], plans: [], pending: [], records: [row], operations: [], home: [],
-      operationPlans: [], operationPending: [], unexpected: []
+      operationPlans: [], operationPending: [], unexpected: [], preferences: {}, preferenceCalls: [], preferencePlans: [], preferencePending: []
     };
 
     function decorate(fixture) {
@@ -70,6 +71,26 @@ test.beforeEach(async ({ page }) => {
           const plan = control.operationPlans.shift();
           if (plan?.hold) return new Promise(resolve => control.operationPending.push(resolve));
           return copy(plan?.reply ?? { data: { workspaceId: args.p_workspace_id, sources: [] }, error: null });
+        }
+        if (name.endsWith("_calendar_presentation_preferences")) {
+          control.preferenceCalls.push({ name, args: copy(args) });
+          const plan = control.preferencePlans.shift();
+          if (plan?.hold) return new Promise(resolve => control.preferencePending.push(resolve));
+          if (plan) return copy(plan);
+          const workspace = args.p_workspace_id;
+          const prior = control.preferences[workspace] || null;
+          if (name.startsWith("get_")) {
+            return reply({ ok: true, status: prior ? "ok" : "absent", preference: copy(prior) });
+          }
+          const { field, value, expectedRevision } = args.p_change;
+          if ((prior?.revision || 0) !== expectedRevision) {
+            return reply({ ok: false, status: "revision_conflict", preference: null });
+          }
+          const preference = prior ? copy(prior) : { view: null, week_start_override: null, revision: 0 };
+          preference[field === "lastView" ? "view" : "week_start_override"] = value;
+          preference.revision++;
+          control.preferences[workspace] = preference;
+          return reply({ ok: true, status: "ok", preference: copy(preference) });
         }
         if (!rpcNames.has(name)) {
           if (document.querySelector("[data-calendar-window]")) control.unexpected.push({ operation: "rpc", name });
@@ -116,7 +137,7 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(async ({ page }, testInfo) => {
   const ledger = await page.evaluate(() => {
     const fixture = window.__privateCalendarFixture;
-    return fixture && { calls: fixture.calls, operations: fixture.operations, home: fixture.home, unexpected: fixture.unexpected };
+    return fixture && { calls: fixture.calls, operations: fixture.operations, home: fixture.home, preferences: fixture.preferenceCalls, unexpected: fixture.unexpected };
   });
   if (ledger) {
     await writeFile(testInfo.outputPath("private-calendar-rpc-ledger.json"),
@@ -263,7 +284,7 @@ test.describe("Combined Calendar administrator", () => {
     await expect(status(page)).toContainText("response could not be read");
     await expect(combined(page).getByRole("status")).toHaveText("Operational events are unavailable.");
     expect(await calls(page)).toEqual([{ name: "personal_calendar_list", args: { p_request: {
-      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08"
+      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-12-06"
     } } }]);
     expect(await operationalCalls(page)).toEqual([rpc(A)]);
     expect(await page.evaluate(() => window.__privateCalendarFixture.unexpected)).toEqual([]);
@@ -329,7 +350,7 @@ test.describe("Combined Calendar administrator", () => {
     await expect(combined(page)).not.toContainText(secondRow.location);
     const lists = await calls(page);
     expect(lists).toEqual(Array.from({ length: 3 }, () => ({ name: "personal_calendar_list", args: { p_request: {
-      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08"
+      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-12-06"
     } } })));
     await writeFile(testInfo.outputPath("creator-transition.json"), JSON.stringify({
       firstIdentity, secondIdentity, completedReads: [lists[0], lists[2]], retiredRead: lists[1]
@@ -430,6 +451,7 @@ test.describe("Combined Calendar administrator", () => {
     await mock(page, ok([{ ...second, id: "05220000-0000-4000-8000-000000000000", title: "Second fold" }, row, { ...first, title: "First fold" }]));
     await planOperations(page, { reply: operationalReply([source("tournament"), source("league")]) });
     await ready(page);
+    await combined(page).locator("summary").filter({ hasText: "+2 more" }).click();
     const rows = combined(page).getByRole("listitem");
     await expect(rows.locator("strong")).toHaveText([row.title, "First fold", "Second fold", "League game", "Tournament game"]);
     await expect(rows.nth(1)).toContainText("2026-11-01T05:30:00Z");
@@ -452,7 +474,7 @@ test.describe("Combined Calendar administrator", () => {
     await ready(page);
     await expect(combined(page)).toContainText("All day · 2026-10-30 to 2026-11-02 (end exclusive)");
     expect((await calls(page))[0].args.p_request).toEqual({
-      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08"
+      expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-12-06"
     });
   });
 
@@ -468,12 +490,12 @@ test.describe("Combined Calendar administrator", () => {
     await planOperations(page, { reply: operationalReply([source("league", [
       game("league"),
       { ...game("league", "2026-11-07"), sourceRecordId: otherId },
-      { ...game("league", "2026-11-08"), sourceRecordId: "05220000-0000-4000-8000-000000000099" }
+      { ...game("league", "2026-12-06"), sourceRecordId: "05220000-0000-4000-8000-000000000099" }
     ])]) });
     await ready(page);
     await expect(combined(page).getByText("League game", { exact: true })).toHaveCount(2);
     await expect(combined(page)).toContainText("2026-11-07");
-    await expect(combined(page)).not.toContainText("2026-11-08");
+    await expect(combined(page)).not.toContainText("2026-12-06");
   });
 
   test("P0523-21 stale window results cannot replace newer rows or statuses", async ({ page, supabaseAuthApp }) => {
@@ -648,7 +670,7 @@ test("P0522-02 eligible non-administrator can list without a Calendar entitlemen
   await ready(page);
   expect(await page.evaluate(() => loginService.getCurrentAccount().role)).toBe("assigner");
   expect(await calls(page)).toEqual([{ name: "personal_calendar_list", args: { p_request: {
-    expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08"
+    expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-12-06"
   } } }]);
 });
 
@@ -743,7 +765,7 @@ test("P0522-08 accepts one to 93 days and rejects reversed or 94 days", async ({
   const from = calendar(page).getByLabel("From");
   const until = calendar(page).getByLabel("Until (exclusive)");
   await expect(from).toHaveValue("2026-11-01");
-  await expect(until).toHaveValue("2026-11-08");
+  await expect(until).toHaveValue("2026-12-06");
   for (const [end, count] of [["2026-11-02", 2], ["2027-02-02", 3], ["2027-02-03", 3], ["2026-10-31", 3]]) {
     await until.fill(end);
     await load(page);
@@ -764,7 +786,7 @@ test("P0522-09 creates a private all-day event with exact literal fields", async
   await expect(status(page)).toHaveText("Private event saved.");
   await expect(calendar(page)).toContainText("Creator’s event");
   expect(await calls(page)).toEqual([
-    { name: "personal_calendar_list", args: { p_request: { expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-08" } } },
+    { name: "personal_calendar_list", args: { p_request: { expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-12-06" } } },
     { name: "personal_calendar_create", args: { p_request: {
       expectedWorkspaceId: A, event: { title: "  Creator’s event  ", location: "  North field ", notes: "Bring the list.", timing: allDay }
     } } }
@@ -1101,4 +1123,423 @@ test("P0522-30 non-Calendar destinations never enter the private source or chang
   await expect(calendar(page)).toHaveCount(0);
   expect(await calls(page)).toEqual([]);
   expect(await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)))).toEqual(before);
+});
+
+const viewSelect = page => page.locator("[data-calendar-view]");
+const weekSelect = page => page.locator("[data-calendar-week-start]");
+const dateCells = page => page.locator("[data-calendar-dates] section[data-date]");
+const weekOrigin = page => page.locator("[data-calendar-week-origin]");
+const preferenceStatus = page => page.locator("[data-calendar-preference-status]");
+const preferenceWrites = page => page.evaluate(() =>
+  window.__privateCalendarFixture.preferenceCalls.filter(call => call.name.startsWith("set_")));
+
+test("P0524 C5-01 C5-08 desktop calendar renders four views and keyboard navigation", async ({ page, supabaseAuthApp }, info) => {
+  await ready(page);
+  await expect(viewSelect(page)).toHaveValue("month");
+  await expect(dateCells(page)).toHaveCount(35);
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-11-01");
+  await page.screenshot({ path: info.outputPath("desktop-calendar.png") });
+  await viewSelect(page).selectOption("week");
+  await expect(dateCells(page)).toHaveCount(7);
+  await viewSelect(page).selectOption("day");
+  await expect(dateCells(page)).toHaveCount(1);
+  const next = calendar(page).getByRole("button", { name: "Next", exact: true });
+  await next.focus();
+  await next.press("Enter");
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-11-02");
+  await expect(next).toBeFocused();
+  await calendar(page).getByRole("button", { name: "Today", exact: true }).click();
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-11-01");
+  await viewSelect(page).selectOption("agenda");
+  await expect(page.locator("[data-calendar-dates]")).toHaveAttribute("data-view", "agenda");
+  expect((await preferenceWrites(page)).map(call => call.args.p_change)).toEqual([
+    { field: "lastView", value: "week", expectedRevision: 0 },
+    { field: "lastView", value: "day", expectedRevision: 1 },
+    { field: "lastView", value: "agenda", expectedRevision: 2 }
+  ]);
+});
+
+test("P0524 C5-02 C6-06 mobile week has seven dates and reversible civil navigation", async ({ page, supabaseAuthApp }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page);
+  await expect(viewSelect(page)).toHaveValue("week");
+  await expect(dateCells(page)).toHaveCount(7);
+  const selectedDay = date => page.getByRole("region", { name: `Selected day ${date}` });
+  await expect(selectedDay("2026-11-01")).toContainText(event.title);
+  await dateCells(page).nth(1).getByRole("button").click();
+  await expect(selectedDay("2026-11-02")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("mobile-calendar.png") });
+  await calendar(page).getByRole("button", { name: "Previous", exact: true }).click();
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-10-25");
+  await calendar(page).getByRole("button", { name: "Next", exact: true }).click();
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-11-01");
+  await expect(selectedDay("2026-11-02")).toBeVisible();
+  await page.setViewportSize({ width: 1100, height: 850 });
+  await expect(viewSelect(page)).toHaveValue("month");
+  expect(await preferenceWrites(page)).toEqual([]);
+});
+
+test("P0524 C6-01 C6-02 fallback and explicit Sunday remain distinguishable", async ({ page, supabaseAuthApp }) => {
+  await page.evaluate(() => {
+    Object.defineProperty(Intl.Locale.prototype, "getWeekInfo", { value: undefined, configurable: true });
+    Object.defineProperty(Intl.Locale.prototype, "weekInfo", { value: undefined, configurable: true });
+  });
+  await ready(page);
+  await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "fallback_sunday");
+  await weekSelect(page).selectOption("0");
+  await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "explicit_override");
+  await expect(page.locator("[data-calendar-view]")).toHaveValue("month");
+  const saved = await page.evaluate(workspace => window.__privateCalendarFixture.preferences[workspace], A);
+  expect(saved).toEqual({ view: null, week_start_override: 0, revision: 1 });
+  await weekSelect(page).selectOption("");
+  await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "fallback_sunday");
+  expect((await preferenceWrites(page)).map(call => call.args.p_change)).toEqual([
+    { field: "weekStart", value: 0, expectedRevision: 0 },
+    { field: "weekStart", value: null, expectedRevision: 1 }
+  ]);
+});
+
+test("P0524 C6-01 native week info in en-GB positions Monday first", async ({ page, supabaseAuthApp }, info) => {
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "languages", { value: ["en-GB"] });
+  });
+  await ready(page);
+  const capability = await page.evaluate(() => {
+    const locale = new Intl.Locale("en-GB");
+    return { method: typeof locale.getWeekInfo, firstDay: (locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay };
+  });
+  await writeFile(info.outputPath("locale-capability.json"), JSON.stringify(capability));
+  expect(capability.firstDay).toBe(1);
+  await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "locale_default");
+  await viewSelect(page).selectOption("week");
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-10-26");
+  await expect(dateCells(page)).toHaveCount(7);
+  await weekSelect(page).selectOption("0");
+  await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "explicit_override");
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-11-01");
+  await weekSelect(page).selectOption("");
+  await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "locale_default");
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-10-26");
+  expect((await preferenceWrites(page)).map(call => call.args.p_change)).toEqual([
+    { field: "lastView", value: "week", expectedRevision: 0 },
+    { field: "weekStart", value: 0, expectedRevision: 1 },
+    { field: "weekStart", value: null, expectedRevision: 2 }
+  ]);
+});
+
+test("P0524 PF-05 PF-07 conflict and uncertain save require explicit reload", async ({ page, supabaseAuthApp }) => {
+  await ready(page);
+  await expect(weekSelect(page)).toBeEnabled();
+  await page.evaluate(() => window.__privateCalendarFixture.preferencePlans.push({
+    data: { ok: false, status: "revision_conflict", preference: null }, error: null
+  }));
+  await viewSelect(page).selectOption("week");
+  await expect(preferenceStatus(page)).toContainText("changed");
+  await calendar(page).getByRole("button", { name: "Reload preferences" }).click();
+  await expect(weekSelect(page)).toBeEnabled();
+  await page.evaluate(() => window.__privateCalendarFixture.preferencePlans.push({
+    data: null, error: { code: "TEST_TIMEOUT", message: "synthetic diagnostic" }
+  }));
+  await viewSelect(page).selectOption("day");
+  await expect(preferenceStatus(page)).toContainText("result is unknown");
+  await expect(preferenceStatus(page)).not.toContainText("synthetic diagnostic");
+  expect(await preferenceWrites(page)).toHaveLength(2);
+  expect((await calls(page)).every(call => call.name === "personal_calendar_list")).toBeTruthy();
+});
+
+test("P0524 C5-04 C6-03 corrupt preference and invalid native weekday preserve event access", async ({ page, supabaseAuthApp }) => {
+  await page.evaluate(() => {
+    Object.defineProperty(Intl.Locale.prototype, "getWeekInfo", {
+      value: () => ({ firstDay: 9 }), configurable: true
+    });
+  });
+  await page.evaluate(workspace => {
+    window.__privateCalendarFixture.preferences[workspace] = { view: "year", week_start_override: 12, revision: 1 };
+  }, A);
+  await ready(page);
+  await expect(viewSelect(page)).toHaveValue("month");
+  await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "fallback_sunday");
+  await expect(preferenceStatus(page)).toContainText("unavailable");
+  await expect(calendar(page)).toContainText(event.title);
+  expect(await preferenceWrites(page)).toEqual([]);
+});
+
+for (const [name, year, month, date, first, next, target] of [
+  ["spring DST", 2026, 2, 8, "2026-03-08", "2026-03-15", "2026-03-08"],
+  ["leap day", 2028, 1, 29, "2028-02-27", "2028-03-05", "2028-02-29"],
+  ["new year", 2026, 11, 31, "2026-12-27", "2027-01-03", "2027-01-01"]
+]) {
+  test(`P0524 C6-04 C6-05 C6-06 week crosses ${name}`, async ({ page, supabaseAuthApp }) => {
+    await page.clock.setFixedTime(new Date(year, month, date, 12));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => Object.defineProperty(navigator, "languages", { value: ["en-US"] }));
+    await ready(page);
+    await expect(dateCells(page)).toHaveCount(7);
+    await expect(dateCells(page).first()).toHaveAttribute("data-date", first);
+    await expect(dateCells(page).filter({ has: page.getByRole("button", { name: target, exact: true }) })).toHaveCount(1);
+    await calendar(page).getByRole("button", { name: "Next", exact: true }).click();
+    await expect(dateCells(page).first()).toHaveAttribute("data-date", next);
+    await expect(dateCells(page)).toHaveCount(7);
+    await calendar(page).getByRole("button", { name: "Previous", exact: true }).click();
+    await expect(dateCells(page).first()).toHaveAttribute("data-date", first);
+    expect(await preferenceWrites(page)).toEqual([]);
+  });
+}
+
+test("P0524 C6-08 week navigation stops at the supported date boundary", async ({ page, supabaseAuthApp }) => {
+  await page.clock.setFixedTime(new Date(2199, 11, 23, 12));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page);
+  await expect(dateCells(page)).toHaveCount(7);
+  await expect(calendar(page).getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+  await expect.poll(async () => (await calls(page)).at(-1)?.args.p_request.endDateExclusive).toBe("2199-12-29");
+  await page.clock.setFixedTime(new Date(1900, 0, 9, 12));
+  await calendar(page).getByRole("button", { name: "Today", exact: true }).click();
+  await expect(dateCells(page)).toHaveCount(7);
+  await expect(dateCells(page).first()).toHaveAttribute("data-date", "1900-01-07");
+  await expect(calendar(page).getByRole("button", { name: "Previous", exact: true })).toBeDisabled();
+  await expect.poll(async () => (await calls(page)).at(-1)?.args.p_request.endDateExclusive).toBe("1900-01-14");
+});
+
+test("P0524 C5-03 saved view restores across remount and viewport", async ({ page, supabaseAuthApp }) => {
+  await ready(page);
+  await viewSelect(page).selectOption("day");
+  await expect(dateCells(page)).toHaveCount(1);
+  await page.getByTestId("nav-dashboard").click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ready(page);
+  await expect(viewSelect(page)).toHaveValue("day");
+  await expect(dateCells(page)).toHaveCount(1);
+  expect(await preferenceWrites(page)).toHaveLength(1);
+});
+
+test("P0524 PF-03 PF-06 a held preference read from the first A generation is ignored", async ({ page, supabaseAuthApp }) => {
+  await page.evaluate(() => window.__privateCalendarFixture.preferencePlans.push({ hold: true }));
+  await ready(page);
+  await expect.poll(() => page.evaluate(() => window.__privateCalendarFixture.preferencePending.length)).toBe(1);
+  await switchTo(page, B);
+  await ready(page);
+  await switchTo(page, A);
+  await ready(page);
+  await expect(weekSelect(page)).toBeEnabled();
+  await page.evaluate(() => window.__privateCalendarFixture.preferencePending.shift()({
+    data: { ok: true, status: "ok", preference: { view: "agenda", week_start_override: 2, revision: 1 } }, error: null
+  }));
+  await expect(viewSelect(page)).toHaveValue("month");
+  expect(await preferenceWrites(page)).toEqual([]);
+});
+
+test("P0524 C5-03 an independent browser context consumes the saved preference", async ({ page, supabaseAuthApp }) => {
+  await ready(page);
+  await viewSelect(page).selectOption("agenda");
+  await expect(page.locator("[data-calendar-dates]")).toHaveAttribute("data-view", "agenda");
+  const saved = await page.evaluate(workspace => window.__privateCalendarFixture.preferences[workspace], A);
+  const independent = await supabaseAuthApp.openContext();
+  try {
+    await independent.page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      return url.hostname === "127.0.0.1" && url.port === "5501" ? route.continue() : route.abort();
+    });
+    await independent.page.setViewportSize({ width: 390, height: 844 });
+    await independent.page.evaluate(({ A, saved }) => {
+      const { client } = window.__supabaseFixture;
+      const rpc = client.rpc.bind(client);
+      window.preferenceSessionCalls = [];
+      client.rpc = (name, args) => {
+        if (name.endsWith("_calendar_presentation_preferences")) {
+          window.preferenceSessionCalls.push({ name, args });
+          if (name.startsWith("get_") && args.p_workspace_id === A) {
+            return Promise.resolve({ data: { ok: true, status: "ok", preference: saved }, error: null });
+          }
+        }
+        return rpc(name, args);
+      };
+    }, { A, saved });
+    await enter(independent.page);
+    await expect(viewSelect(independent.page)).toHaveValue("agenda");
+    await expect(independent.page.locator("[data-calendar-dates]")).toHaveAttribute("data-view", "agenda");
+    expect(await independent.page.evaluate(() => window.preferenceSessionCalls)).toEqual([
+      { name: "get_calendar_presentation_preferences", args: { p_workspace_id: A } }
+    ]);
+  } finally {
+    await independent.context.close();
+  }
+});
+
+test("P0524 C5-05 200 records retain explicit overflow and 201 recover in Day", async ({ page, supabaseAuthApp }) => {
+  const many = Array.from({ length: 201 }, (_, index) => ({
+    ...row, id: `05240000-0000-4000-8000-${String(index).padStart(12, "0")}`, title: `Calendar record ${index}`
+  }));
+  await mock(page, ok(many.slice(0, 200)));
+  await ready(page);
+  await expect(calendar(page).locator("summary")).toHaveText("+197 more");
+  await mock(page, ok(many));
+  await load(page);
+  await expect(status(page)).toContainText("response could not be read");
+  await mock(page, fail("window_too_dense"));
+  await load(page);
+  await expect(status(page)).toContainText("Too many events");
+  await expect(calendar(page)).not.toContainText("Calendar record 0");
+  await mock(page, ok([many[0]]));
+  await viewSelect(page).selectOption("day");
+  await expect(dateCells(page)).toHaveCount(1);
+  await expect(calendar(page)).toContainText("Calendar record 0");
+  expect((await calls(page)).at(-1).args.p_request).toEqual({
+    expectedWorkspaceId: A, startDate: "2026-11-01", endDateExclusive: "2026-11-02"
+  });
+});
+
+test("P0524 PF-06 retired preference write response cannot affect a replacement mount", async ({ page, supabaseAuthApp }) => {
+  await ready(page);
+  await expect(weekSelect(page)).toBeEnabled();
+  await page.evaluate(() => window.__privateCalendarFixture.preferencePlans.push({ hold: true }));
+  await viewSelect(page).selectOption("agenda");
+  await expect.poll(() => page.evaluate(() => window.__privateCalendarFixture.preferencePending.length)).toBe(1);
+  await page.getByTestId("nav-dashboard").click();
+  await ready(page);
+  await expect(weekSelect(page)).toBeEnabled();
+  await page.evaluate(() => window.__privateCalendarFixture.preferencePending.shift()({
+    data: { ok: true, status: "ok", preference: { view: "agenda", week_start_override: null, revision: 1 } }, error: null
+  }));
+  await expect(viewSelect(page)).toHaveValue("month");
+  await expect(preferenceStatus(page)).toHaveText("");
+  expect(await preferenceWrites(page)).toHaveLength(1);
+});
+
+test("P0524 PF-06 preference read retires on SDK subject replacement and sign-out", async ({ page, supabaseAuthApp }) => {
+  for (const [type, session] of [
+    ["SIGNED_IN", { access_token: "synthetic-replacement", user: { id: "different-preference-subject" } }],
+    ["SIGNED_OUT", null]
+  ]) {
+    await page.evaluate(() => window.__privateCalendarFixture.preferencePlans.push({ hold: true }));
+    await ready(page);
+    await expect.poll(() => page.evaluate(() => window.__privateCalendarFixture.preferencePending.length)).toBe(1);
+    await page.evaluate(([type, session]) => window.__bluecrewAuthCallback(type, session), [type, session]);
+    await page.evaluate(() => window.__privateCalendarFixture.preferencePending.shift()({
+      data: { ok: true, status: "ok", preference: { view: "agenda", week_start_override: 0, revision: 1 } }, error: null
+    }));
+    await expect(calendar(page).locator("[data-calendar-view]")).toHaveCount(0);
+    expect(await preferenceWrites(page)).toEqual([]);
+    if (type === "SIGNED_IN") {
+      await page.reload();
+      await expect(nav(page)).toBeVisible();
+    }
+  }
+});
+
+
+for (const edge of [
+  { name: "lower", year: 1900, month: 0, source: 1, direction: "Previous", reverse: "Next",
+    start: "1900-01-01", until: "1900-02-04", first: "1899-12-31", last: "1900-02-03", selected: "1900-01-15" },
+  { name: "upper", year: 2199, month: 11, source: 10, direction: "Next", reverse: "Previous",
+    start: "2199-12-01", until: "2199-12-31", first: "2199-12-01", last: "2200-01-04", selected: "2199-12-15" }
+]) {
+  for (const entry of ["navigation", "direct"]) {
+    test(`P0524R1 C5-01 C5-08 ${edge.name} Month ${entry}`, async ({ page, supabaseAuthApp }) => {
+      await page.clock.setFixedTime(new Date(edge.year, entry === "direct" ? edge.month : edge.source, 15, 12));
+      await page.evaluate(({ A, edge }) => {
+        const fixture = window.__privateCalendarFixture;
+        fixture.preferences[A] = { view: "month", week_start_override: 0, revision: 1 };
+        fixture.records = [{
+          ...fixture.records[0],
+          timing: { kind: "all_day", startDate: edge.selected, endDateExclusive: edge.selected.replace(/15$/, "16") }
+        }];
+      }, { A, edge });
+      await enter(page);
+      await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "explicit_override");
+      const navigate = calendar(page).getByRole("button", { name: edge.direction, exact: true });
+      if (entry === "navigation") {
+        await expect(navigate).toBeEnabled();
+        await navigate.focus();
+        await navigate.press("Enter");
+        await expect(calendar(page).getByRole("button", { name: edge.reverse, exact: true })).toBeEnabled();
+      }
+      await expect(dateCells(page)).toHaveCount(35);
+      await expect(dateCells(page).first()).toHaveAttribute("data-date", edge.first);
+      await expect(dateCells(page).last()).toHaveAttribute("data-date", edge.last);
+      await expect(navigate).toBeDisabled();
+      await expect.poll(async () => (await calls(page)).at(-1)?.args.p_request).toEqual({
+        expectedWorkspaceId: A, startDate: edge.start, endDateExclusive: edge.until
+      });
+      const blockedDates = edge.name === "lower" ? [edge.first] :
+        ["2199-12-31", "2200-01-01", "2200-01-02", "2200-01-03", "2200-01-04"];
+      const before = (await calls(page)).length;
+      for (const date of blockedDates) {
+        const control = dateCells(page).getByRole("button", { name: date, exact: true });
+        await expect(control).toBeDisabled();
+        await control.evaluate(element => element.click());
+      }
+      expect(await calls(page)).toHaveLength(before);
+      await expect(viewSelect(page)).toHaveValue("month");
+      const selected = dateCells(page).getByRole("button", { name: edge.selected, exact: true });
+      await expect(selected).toBeEnabled();
+      await expect(selected).toHaveAttribute("aria-pressed", "true");
+      await expect(calendar(page).getByRole("button", { name: "Edit", exact: true })).toBeEnabled();
+      await expect(calendar(page).getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+      await createButton(page).click();
+      await expect(editor(page).getByLabel("Start date")).toHaveValue(edge.selected);
+      await editor(page).getByRole("button", { name: "Cancel" }).click();
+      expect(await preferenceWrites(page)).toEqual([]);
+    });
+  }
+}
+
+for (const [label, year, month, date, weekday, count, first, end, selected] of [
+  ["first day, Monday", 1900, 0, 1, 1, 35, "1900-01-01", "1900-02-05", "1900-01-01"],
+  ["last day, Wednesday", 2199, 11, 31, 3, 35, "2199-11-27", "2199-12-31", "2199-12-30"],
+  ["28-day February", 2026, 1, 15, 0, 28, "2026-02-01", "2026-03-01", "2026-02-15"],
+  ["42-cell May", 2026, 4, 15, 0, 42, "2026-04-26", "2026-06-07", "2026-05-15"],
+  ["leap February", 2028, 1, 29, 1, 35, "2028-01-31", "2028-03-06", "2028-02-29"]
+]) {
+  test(`P0524R1 C5-01 C5-08 grid ${label}`, async ({ page, supabaseAuthApp }) => {
+    await page.clock.setFixedTime(new Date(year, month, date, 12));
+    await page.evaluate(({ A, weekday }) => {
+      window.__privateCalendarFixture.preferences[A] = { view: "month", week_start_override: weekday, revision: 1 };
+      window.__privateCalendarFixture.records = [];
+    }, { A, weekday });
+    await ready(page);
+    await expect(weekOrigin(page)).toHaveAttribute("data-provenance", "explicit_override");
+    await expect(dateCells(page)).toHaveCount(count);
+    await expect(dateCells(page).getByRole("button", { name: selected, exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(async () => (await calls(page)).at(-1)?.args.p_request).toEqual({
+      expectedWorkspaceId: A, startDate: first, endDateExclusive: end
+    });
+    if (year === 2199) {
+      await expect(dateCells(page).getByRole("button", { name: "2199-11-30", exact: true })).toBeEnabled();
+      await expect(dateCells(page).getByRole("button", { name: "2199-12-31", exact: true })).toBeDisabled();
+    }
+    if (year === 2026 && month === 4) {
+      const previous = calendar(page).getByRole("button", { name: "Previous", exact: true });
+      const next = calendar(page).getByRole("button", { name: "Next", exact: true });
+      await previous.focus();
+      await previous.press("Enter");
+      await expect(previous).toBeFocused();
+      await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-03-29");
+      await next.click();
+      await expect(dateCells(page)).toHaveCount(42);
+      await expect(dateCells(page).getByRole("button", { name: selected, exact: true })).toHaveAttribute("aria-pressed", "true");
+      await dateCells(page).getByRole("button", { name: "2026-04-30", exact: true }).click();
+      await expect(viewSelect(page)).toHaveValue("day");
+      await expect(dateCells(page).first()).toHaveAttribute("data-date", "2026-04-30");
+    }
+    expect(await preferenceWrites(page)).toEqual([]);
+  });
+}
+
+test("P0524R1 C5-08 Day Week and Agenda respect the upper query boundary", async ({ page, supabaseAuthApp }) => {
+  await page.clock.setFixedTime(new Date(2199, 11, 30, 12));
+  await ready(page);
+  const next = calendar(page).getByRole("button", { name: "Next", exact: true });
+  for (const [view, start, end] of [
+    ["day", "2199-12-30", "2199-12-31"],
+    ["week", "2199-12-22", "2199-12-29"],
+    ["agenda", "2199-12-22", "2199-12-29"]
+  ]) {
+    await viewSelect(page).selectOption(view);
+    await expect(page.locator("[data-calendar-dates]")).toHaveAttribute("data-view", view);
+    await expect(next).toBeDisabled();
+    await expect.poll(async () => (await calls(page)).at(-1)?.args.p_request).toEqual({
+      expectedWorkspaceId: A, startDate: start, endDateExclusive: end
+    });
+  }
 });

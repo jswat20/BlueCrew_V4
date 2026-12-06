@@ -412,6 +412,19 @@ const supabaseSharedRepository = (() => {
   }
 
 
+  async function getCalendarPresentationPreferences(workspaceId) {
+    const db = await client();
+    return db.rpc("get_calendar_presentation_preferences", { p_workspace_id: workspaceId });
+  }
+
+  async function setCalendarPresentationPreferences(workspaceId, change) {
+    const db = await client();
+    return db.rpc("set_calendar_presentation_preferences", {
+      p_workspace_id: workspaceId,
+      p_change: change
+    });
+  }
+
   async function getGames() {
     const db = await client();
     return db.from("games")
@@ -842,6 +855,8 @@ const supabaseSharedRepository = (() => {
     getLocations,
     getFields,
     getAuthorizedSharedCalendar,
+    getCalendarPresentationPreferences,
+    setCalendarPresentationPreferences,
     getGames,
     getGameAssignments,
     getAssignmentClaims,

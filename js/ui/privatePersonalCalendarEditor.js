@@ -15,12 +15,30 @@ const privatePersonalCalendarEditor = (() => {
     indeterminate: "The result of your change is unknown. Load the list to check before trying again.",
     pending: "A change is still pending."
   });
+  const views = ["month", "week", "day", "agenda"];
+  const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   let active = null;
 
   function render() {
     return `
       <section class="page-section" data-private-calendar aria-labelledby="private-calendar-heading">
         <h2 id="private-calendar-heading">Private personal events</h2>
+        <div class="form-actions" data-calendar-presentation aria-label="Calendar presentation">
+          <label>View <select data-calendar-view>${views.map(view =>
+            `<option value="${view}">${view[0].toUpperCase() + view.slice(1)}</option>`).join("")}</select></label>
+          <label>Week starts <select data-calendar-week-start>
+            <option value="">Use locale</option>${weekdays.map((name, index) =>
+            `<option value="${index}">${name}</option>`).join("")}</select></label>
+          <span data-calendar-week-origin></span>
+          <button type="button" class="button button-secondary" data-calendar-preference-reload>Reload preferences</button>
+        </div>
+        <p data-calendar-preference-status role="status"></p>
+        <div class="form-actions" aria-label="Calendar navigation">
+          <button type="button" class="button button-secondary" data-calendar-prev>Previous</button>
+          <button type="button" class="button button-secondary" data-calendar-today>Today</button>
+          <button type="button" class="button button-secondary" data-calendar-next>Next</button>
+          <span data-calendar-range role="status"></span>
+        </div>
         <form class="form-actions" data-calendar-window novalidate>
           <label>From <input name="from" type="date" required min="${earliest}" max="${latest}"></label>
           <label>Until (exclusive) <input name="until" type="date" required min="${earliest}" max="${latest}"></label>
@@ -31,6 +49,7 @@ const privatePersonalCalendarEditor = (() => {
         <section data-combined-calendar aria-labelledby="combined-calendar-heading" hidden>
           <h3 id="combined-calendar-heading">Combined Calendar</h3>
           <p data-combined-status role="status" aria-live="polite"></p>
+          <div data-calendar-dates></div>
           <ul data-combined-items></ul>
         </section>
         <div data-calendar-list aria-label="Private event list"></div>
@@ -84,11 +103,187 @@ const privatePersonalCalendarEditor = (() => {
     return new Date(result).toISOString().slice(0, 10) === value ? result : NaN;
   }
 
-  function initialWindow() {
+  function civilDate(date) {
+    return date.toISOString().slice(0, 10);
+  }
+
+  function shifted(date, amount) {
+    const result = new Date(date);
+    result.setUTCDate(result.getUTCDate() + amount);
+    return result;
+  }
+
+  function today() {
     const now = new Date();
-    const localDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-    const end = Math.min(dateNumber(latest), Math.max(dateNumber(earliest) + 7 * day, localDay + 7 * day));
-    return { startDate: new Date(end - 7 * day).toISOString().slice(0, 10), endDateExclusive: new Date(end).toISOString().slice(0, 10) };
+    return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  }
+
+  function weekStart(override) {
+    if (Number.isInteger(override) && override >= 0 && override <= 6) {
+      return { weekday: override, provenance: "explicit_override" };
+    }
+    try {
+      const locale = new Intl.Locale(navigator.languages?.[0] || navigator.language);
+      const info = typeof locale.getWeekInfo === "function" ? locale.getWeekInfo() : locale.weekInfo;
+      if (Number.isInteger(info?.firstDay) && info.firstDay >= 1 && info.firstDay <= 7) {
+        return { weekday: info.firstDay % 7, provenance: "locale_default" };
+      }
+    } catch {
+      // A missing or invalid locale cannot establish a week start.
+    }
+    return { weekday: 0, provenance: "fallback_sunday" };
+  }
+
+  function presentationWindow(anchor, mode, weekday) {
+    const firstOfWeek = date => shifted(date, -((date.getUTCDay() - weekday + 7) % 7));
+    let first = anchor;
+    let until = shifted(anchor, 1);
+    if (mode === "week" || mode === "agenda") {
+      first = firstOfWeek(anchor);
+      until = shifted(first, 7);
+    } else if (mode === "month") {
+      const firstOfMonth = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), 1));
+      const lastOfMonth = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + 1, 0));
+      first = firstOfWeek(firstOfMonth);
+      until = shifted(firstOfWeek(lastOfMonth), 7);
+    }
+    return { startDate: civilDate(first), endDateExclusive: civilDate(until) };
+  }
+
+  function adjacentAnchor(mount, direction) {
+    if (mount.mode === "month") {
+      const year = mount.anchor.getUTCFullYear();
+      const month = mount.anchor.getUTCMonth() + direction;
+      const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+      return new Date(Date.UTC(year, month, Math.min(mount.anchor.getUTCDate(), last)));
+    }
+    return shifted(mount.anchor, direction * (mount.mode === "day" ? 1 : 7));
+  }
+
+  function queryWindow(anchor, mode, presentation) {
+    const date = civilDate(anchor);
+    if (date < earliest || date > latest) return null;
+
+    const window = mode === "month" ? {
+      startDate: presentation.startDate < earliest ? earliest : presentation.startDate,
+      endDateExclusive: presentation.endDateExclusive > latest ? latest : presentation.endDateExclusive
+    } : presentation;
+    return window.startDate >= earliest && window.endDateExclusive <= latest &&
+      window.startDate < window.endDateExclusive ? window : null;
+  }
+
+  function applyPresentation(mount, anchor = mount.anchor) {
+    if (!visible(mount) || mount.pending) return;
+    mount.mode = (mount.previewDay ? "day" : mount.preference?.view || mount.localView) || (mount.mobile.matches ? "week" : "month");
+    mount.week = weekStart(mount.preference?.week_start_override);
+    let presentation = presentationWindow(anchor, mount.mode, mount.week.weekday);
+    let window = queryWindow(anchor, mount.mode, presentation);
+    if (!window) {
+      const edge = presentation.startDate < earliest || civilDate(anchor) < earliest ? earliest : latest;
+      const date = new Date(edge);
+      anchor = mount.mode === "month" ? date : shifted(date, edge === earliest ? 7 : -7);
+      presentation = presentationWindow(anchor, mount.mode, mount.week.weekday);
+      window = queryWindow(anchor, mount.mode, presentation);
+    }
+    if (!window) return;
+    // The last in-domain date is a valid exclusive query end, not a selectable grid cell.
+    mount.anchor = civilDate(anchor) >= window.endDateExclusive
+      ? shifted(new Date(window.endDateExclusive), -1) : anchor;
+    mount.presentation = presentation;
+    mount.presentationQuery = window;
+    mount.manualWindow = false;
+    mount.from.value = window.startDate;
+    mount.to.value = window.endDateExclusive;
+    return load(mount);
+  }
+
+  function preferenceEnvelope(data) {
+    if (!data || Object.keys(data).sort().join(",") !== "ok,preference,status") return null;
+    if (data.status === "absent" && data.ok === true && data.preference === null) return data;
+    if (data.ok === false && data.preference === null &&
+        ["invalid_request", "revision_conflict", "denied"].includes(data.status)) return data;
+    const value = data.preference;
+    if (data.ok !== true || data.status !== "ok" || !value ||
+        Object.keys(value).sort().join(",") !== "revision,view,week_start_override" ||
+        !(value.view === null || views.includes(value.view)) ||
+        !(value.week_start_override === null ||
+          Number.isInteger(value.week_start_override) && value.week_start_override >= 0 && value.week_start_override <= 6) ||
+        !Number.isInteger(value.revision) || value.revision < 1 || value.revision > 2147483647) return null;
+    return data;
+  }
+
+  function drawPreferenceControls(mount) {
+    const control = selector => mount.root.querySelector(selector);
+    const { provenance } = mount.week;
+    control("[data-calendar-view]").value = mount.mode;
+    control("[data-calendar-week-start]").value = mount.preference?.week_start_override ?? "";
+    control("[data-calendar-week-start]").disabled = !mount.preferenceReady || mount.preferenceBusy;
+    control("[data-calendar-view]").disabled = mount.preferenceBusy;
+    control("[data-calendar-preference-reload]").disabled = mount.preferenceBusy || !mount.client;
+    control("[data-calendar-week-origin]").dataset.provenance = provenance;
+    control("[data-calendar-week-origin]").textContent = {
+      explicit_override: "Your override", locale_default: "Locale default", fallback_sunday: "Sunday fallback"
+    }[provenance];
+    control("[data-calendar-preference-status]").textContent = mount.preferenceStatus || "";
+    control("[data-calendar-range]").textContent = `${mount.presentation.startDate} to ${civilDate(shifted(new Date(mount.presentation.endDateExclusive), -1))}`;
+    for (const [selector, direction] of [["[data-calendar-prev]", -1], ["[data-calendar-next]", 1]]) {
+      const anchor = adjacentAnchor(mount, direction);
+      const grid = presentationWindow(anchor, mount.mode, mount.week.weekday);
+      control(selector).disabled = mount.pending || !queryWindow(anchor, mount.mode, grid);
+    }
+  }
+
+  async function usePreferences(mount, field, value) {
+    if (!visible(mount) || mount.preferenceBusy || mount.pending) return;
+    const writing = Boolean(field);
+    if (writing && !mount.preferenceReady) {
+      if (field === "lastView" && !mount.preference) {
+        mount.previewDay = false;
+        mount.localView = value;
+        await applyPresentation(mount);
+      }
+      return;
+    }
+    mount.preferenceBusy = true;
+    drawPreferenceControls(mount);
+    let data, error, submitted = false;
+    try {
+      if (mount.client && await verifySession(mount) && visible(mount)) {
+        const change = { field, value, expectedRevision: mount.preference?.revision ?? 0 };
+        submitted = writing;
+        ({ data, error } = writing
+          ? await supabaseSharedRepository.setCalendarPresentationPreferences(mount.workspaceId, change)
+          : await supabaseSharedRepository.getCalendarPresentationPreferences(mount.workspaceId));
+      }
+    } catch {
+      // A transport failure can occur after a submitted write commits.
+    }
+    if (!visible(mount)) return;
+    const sessionCurrent = !mount.client || await verifySession(mount);
+    if (!visible(mount)) return;
+    mount.preferenceBusy = false;
+    const result = sessionCurrent && !error ? preferenceEnvelope(data) : null;
+    mount.preferenceReady = result?.ok === true || result?.status === "invalid_request";
+    if (result?.ok && (!writing || result.status === "ok")) {
+      mount.previewDay = false;
+      const previous = mount.preference;
+      mount.preference = result.preference;
+      mount.localView = null;
+      mount.preferenceStatus = "";
+      if (previous?.view !== result.preference?.view ||
+          previous?.week_start_override !== result.preference?.week_start_override) await applyPresentation(mount);
+      else drawPreferenceControls(mount);
+    } else {
+      mount.preferenceStatus = result?.status === "revision_conflict"
+        ? "Calendar preferences changed. Reload preferences before saving."
+        : result?.status === "denied" || error?.code === "42501"
+          ? "Calendar preferences are unavailable for this account."
+          : result?.status === "invalid_request"
+            ? "Calendar preference was rejected."
+            : submitted ? "The save result is unknown. Reload preferences to check before saving."
+              : "Calendar preferences are unavailable. Reload to try again.";
+      drawPreferenceControls(mount);
+    }
   }
 
   function clock(value) {
@@ -175,6 +370,7 @@ const privatePersonalCalendarEditor = (() => {
     active = null;
     mount.unsubscribeScope();
     mount.authSubscription?.unsubscribe();
+    mount.mobile.removeEventListener("change", mount.onViewport);
     mount.provider?.retire();
     mount.editor.close();
     mount.confirmation.close();
@@ -209,49 +405,19 @@ const privatePersonalCalendarEditor = (() => {
   }
 
   function draw(mount) {
+    drawPreferenceControls(mount);
     drawCombined(mount);
-    mount.list.replaceChildren();
-    const disabled = !mount.provider || mount.pending || mount.needsRead || mount.loading;
-    mount.create.disabled = disabled;
-    if (mount.operations || !mount.records.length) return;
-
-    const list = document.createElement("ul");
-    list.style.cssText = "list-style:none;padding-inline-start:0;display:grid;gap:0.75rem";
-    for (const event of mount.records) {
-      const item = document.createElement("li");
-      item.className = "panel";
-      item.style.overflowWrap = "anywhere";
-      const title = document.createElement("h3");
-      title.textContent = event.title;
-      const timing = document.createElement("p");
-      timing.textContent = timingText(event.timing);
-      item.append(title, timing);
-      for (const detail of [event.location, event.notes]) {
-        if (!detail) continue;
-        const text = document.createElement("p");
-        text.textContent = detail;
-        text.style.whiteSpace = "pre-wrap";
-        item.append(text);
-      }
-      const actions = document.createElement("div");
-      actions.className = "form-actions";
-      actions.append(button("Edit", () => openEditor(mount, event), disabled),
-        button("Delete", () => openDelete(mount, event), disabled));
-      item.append(actions);
-      list.append(item);
-    }
-    mount.list.append(list);
+    mount.create.disabled = !mount.provider || mount.pending || mount.needsRead || mount.loading;
   }
 
   function drawCombined(mount) {
-    if (!mount.operations) return;
     const key = id => JSON.stringify([mount.workspaceId, "personal", "event", id]);
     const records = new Map(mount.records.map(record => [key(record.id), record]));
     const personal = Array.from(records, ([eventId, { title, timing }]) => ({
       eventId,
       sourceDomain: "personal", title, timing
     }));
-    const { events = [], sources = [], message } = mount.operations;
+    const { events = [], sources = [], message } = mount.operations || {};
     const domains = ["personal", "league", "tournament"];
     const rows = [...personal, ...events].sort((left, right) => {
       const a = left.timing;
@@ -276,7 +442,7 @@ const privatePersonalCalendarEditor = (() => {
     const previousFocus = mount.combinedActions.get(document.activeElement);
     let nextFocus;
     mount.combinedActions.clear();
-    mount.combinedItems.replaceChildren(...rows.map(({ title, timing, sourceDomain, eventId }) => {
+    const makeRow = ({ title, timing, sourceDomain, eventId }) => {
       const row = document.createElement("li");
       row.style.overflowWrap = "anywhere";
       const heading = document.createElement("strong");
@@ -285,14 +451,24 @@ const privatePersonalCalendarEditor = (() => {
       details.textContent = timing.kind === "local"
         ? `${timing.startDate} ${timing.startTime} · ${timing.venueTimeZone}` : timingText(timing);
       row.append(heading, details);
+      row.dataset.sourceDomain = sourceDomain;
       if (sourceDomain === "personal") {
         const record = records.get(eventId);
+        if (!mount.operations) {
+          for (const detail of [record.location, record.notes]) {
+            if (!detail) continue;
+            const plainText = document.createElement("p");
+            plainText.textContent = detail;
+            plainText.style.whiteSpace = "pre-wrap";
+            row.append(plainText);
+          }
+        }
         const disabled = !mount.provider || mount.pending || mount.needsRead || mount.loading;
         const actions = document.createElement("div");
         actions.className = "form-actions";
         for (const [label, action] of [["Edit", openEditor], ["Delete", openDelete]]) {
           const control = button(label, () => action(mount, record), disabled);
-          const focusKey = JSON.stringify([eventId, label]);
+          const focusKey = JSON.stringify([eventId, label, mount.renderDate]);
           mount.combinedActions.set(control, focusKey);
           if (focusKey === previousFocus && !disabled) nextFocus = control;
           actions.append(control);
@@ -300,8 +476,99 @@ const privatePersonalCalendarEditor = (() => {
         row.append(actions);
       }
       return row;
-    }));
-    mount.combined.hidden = false;
+    };
+    mount.renderDate = null;
+    mount.combinedItems.replaceChildren();
+    const { dates } = mount;
+    const destination = mount.operations ? mount.combined : mount.list;
+    if (dates.parentElement !== destination) destination.append(dates, mount.combinedItems);
+    const focusedDate = dates.contains(document.activeElement) ? document.activeElement.dataset.date : null;
+    dates.replaceChildren();
+    dates.dataset.view = mount.manualWindow ? "agenda" : mount.mode;
+    if (mount.manualWindow || mount.mode === "agenda") {
+      mount.combinedItems.append(...rows.map(makeRow));
+    } else {
+      const grid = document.createElement("div");
+      const week = mount.mode === "week";
+      const columnView = week || mount.mode === "month";
+      grid.style.cssText = columnView ? "display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0.25rem" : "";
+      const selected = civilDate(mount.anchor);
+      if (mount.mode === "month") {
+        for (let index = 0; index < 7; index++) {
+          const heading = document.createElement("strong");
+          const name = weekdays[(mount.week.weekday + index) % 7];
+          heading.textContent = name.slice(0, 3);
+          heading.setAttribute("aria-label", name);
+          grid.append(heading);
+        }
+      }
+      const selectedDay = document.createElement("section");
+      selectedDay.setAttribute("aria-label", `Selected day ${selected}`);
+      const displayDay = (container, date, limit) => {
+        const matches = rows.filter(({ timing }) => {
+          if (timing.startDate > date) return false;
+          if (timing.kind === "all_day") return date < timing.endDateExclusive;
+          if (timing.kind === "timed") return date < timing.endDate || date === timing.endDate &&
+            (timing.endTime !== "00:00:00" || timing.startDate === date);
+          return date === timing.startDate;
+        });
+        const list = document.createElement("ul");
+        list.style.cssText = "list-style:none;padding:0;margin-inline:0";
+        mount.renderDate = date;
+        list.append(...matches.slice(0, limit).map(makeRow));
+        if (matches.length) container.append(list);
+        if (matches.length > limit) {
+          const overflow = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = `+${matches.length - limit} more`;
+          const extra = document.createElement("ul");
+          extra.append(...matches.slice(limit).map(makeRow));
+          overflow.append(summary, extra);
+          container.append(overflow);
+        }
+      };
+      for (let cursor = new Date(mount.presentation.startDate);
+        civilDate(cursor) < mount.presentation.endDateExclusive; cursor = shifted(cursor, 1)) {
+        const date = civilDate(cursor);
+        const cell = document.createElement("section");
+        cell.dataset.date = date;
+        cell.setAttribute("aria-label", date);
+        cell.style.cssText = "min-width:0;overflow-wrap:anywhere;padding:0.25rem;border:1px solid currentColor";
+        const label = cursor.getUTCDate().toString();
+        const { startDate, endDateExclusive } = mount.presentationQuery;
+        const structural = date < startDate || date >= endDateExclusive;
+        const select = button(label, () => {
+          mount.anchor = new Date(date);
+          if (mount.mode === "month") {
+            mount.previewDay = true;
+            void applyPresentation(mount, mount.anchor);
+          } else {
+            drawCombined(mount);
+            dates.querySelector(`button[data-date="${date}"]`)?.focus({ preventScroll: true });
+          }
+        }, structural);
+        select.dataset.date = date;
+        select.setAttribute("aria-label", date);
+        if (structural) select.setAttribute("aria-description", "Outside the available event dates");
+        select.setAttribute("aria-pressed", String(date === selected));
+        select.style.cssText = "width:100%;min-width:0;padding-inline:0";
+        cell.append(select);
+        if (!structural) {
+          if (!week || !mount.mobile.matches) displayDay(cell, date, mount.mode === "month" ? 3 : Infinity);
+          else if (selected === date) displayDay(selectedDay, date, Infinity);
+        }
+        grid.append(cell);
+      }
+      dates.append(grid);
+      if (week && mount.mobile.matches) {
+        const heading = document.createElement("h4");
+        heading.textContent = selected;
+        selectedDay.prepend(heading);
+        dates.append(selectedDay);
+      }
+      if (focusedDate) dates.querySelector(`button[data-date="${focusedDate}"]`)?.focus({ preventScroll: true });
+    }
+    mount.combined.hidden = !mount.operations;
     nextFocus?.focus({ preventScroll: true });
   }
 
@@ -413,7 +680,7 @@ const privatePersonalCalendarEditor = (() => {
     field(mount, "location").value = record?.location || "";
     field(mount, "notes").value = record?.notes || "";
     field(mount, "kind").value = timing?.kind || "all_day";
-    field(mount, "startDate").value = timing?.startDate || mount.window.startDate;
+    field(mount, "startDate").value = timing?.startDate || (mount.manualWindow ? mount.window.startDate : civilDate(mount.anchor));
     field(mount, "endDate").value = timing?.endDateExclusive || timing?.endDate || "";
     if (timing?.kind === "timed") {
       field(mount, "startTime").value = timing.startTime;
@@ -560,6 +827,7 @@ const privatePersonalCalendarEditor = (() => {
     const { root, windowForm, form, editor, confirmation } = mount;
     windowForm.addEventListener("submit", event => {
       event.preventDefault();
+      mount.manualWindow = true;
       void load(mount);
     });
     mount.create.addEventListener("click", () => openEditor(mount));
@@ -602,6 +870,9 @@ const privatePersonalCalendarEditor = (() => {
       dialog.addEventListener("cancel", event => { if (mount.pending) event.preventDefault(); });
       dialog.addEventListener("close", () => {
         if (!ready(mount)) return;
+        // A native close event can arrive after focus has already moved to a new control.
+        const focused = document.activeElement;
+        if (focused && focused !== document.body && !dialog.contains(focused)) return;
         if (mount.needsRead) {
           windowForm.querySelector("[type=submit]").focus();
         } else {
@@ -632,14 +903,15 @@ const privatePersonalCalendarEditor = (() => {
     const mount = {
       root, generation: scope.generation, workspaceId: scope.workspace.organizationId,
       user: account?.authUserId, profileId: account?.id,
-      read: 0, records: [], loading: false, pending: false, needsRead: false, window: initialWindow(),
+      read: 0, records: [], loading: false, pending: false, needsRead: false,
+      anchor: today(), mobile: matchMedia("(max-width: 640px)"),
       windowForm: root.querySelector("[data-calendar-window]"),
       from: root.querySelector("[name=from]"), to: root.querySelector("[name=until]"),
       status: root.querySelector("[data-calendar-status]"), list: root.querySelector("[data-calendar-list]"),
       combined: root.querySelector("[data-combined-calendar]"),
       combinedStatus: root.querySelector("[data-combined-status]"),
       combinedItems: root.querySelector("[data-combined-items]"),
-      combinedActions: new Map(),
+      combinedActions: new Map(), dates: root.querySelector("[data-calendar-dates]"),
       create: root.querySelector("[data-calendar-new]"), editor: root.querySelector("[data-calendar-editor]"),
       confirmation: root.querySelector("[data-calendar-delete]"), form: root.querySelector("[data-calendar-event]"),
       formStatus: root.querySelector("[data-calendar-form-status]"), deleteStatus: root.querySelector("[data-calendar-delete-status]"),
@@ -647,8 +919,24 @@ const privatePersonalCalendarEditor = (() => {
     };
     active = mount;
     mount.unsubscribeScope = workspaceService.onScopeInvalidated(() => { if (active === mount) retire(); });
-    mount.from.value = mount.window.startDate;
-    mount.to.value = mount.window.endDateExclusive;
+    mount.mode = mount.mobile.matches ? "week" : "month";
+    mount.week = weekStart();
+    mount.presentation = presentationWindow(mount.anchor, mount.mode, mount.week.weekday);
+    mount.presentationQuery = queryWindow(mount.anchor, mount.mode, mount.presentation);
+    mount.window = mount.presentationQuery;
+    mount.onViewport = () => {
+      if (!mount.preference?.view && !mount.localView) void applyPresentation(mount);
+      else drawCombined(mount);
+    };
+    mount.mobile.addEventListener("change", mount.onViewport);
+    root.querySelector("[data-calendar-view]").addEventListener("change", event =>
+      void usePreferences(mount, "lastView", event.target.value));
+    root.querySelector("[data-calendar-week-start]").addEventListener("change", event =>
+      void usePreferences(mount, "weekStart", event.target.value === "" ? null : Number(event.target.value)));
+    root.querySelector("[data-calendar-preference-reload]").addEventListener("click", () => void usePreferences(mount));
+    root.querySelector("[data-calendar-prev]").addEventListener("click", () => void applyPresentation(mount, adjacentAnchor(mount, -1)));
+    root.querySelector("[data-calendar-next]").addEventListener("click", () => void applyPresentation(mount, adjacentAnchor(mount, 1)));
+    root.querySelector("[data-calendar-today]").addEventListener("click", () => void applyPresentation(mount, today()));
     bind(mount);
     status(mount, "Loading private events…");
     if (supabaseClientService.isConfigured() && mount.user) {
@@ -675,7 +963,8 @@ const privatePersonalCalendarEditor = (() => {
     }
     if (activation.ok) mount.provider = activation.data;
     else mount.providerError = activation.code;
-    await load(mount);
+    if (mount.client) void usePreferences(mount);
+    await applyPresentation(mount);
   }
 
   return Object.freeze({ render, mount, retire });
