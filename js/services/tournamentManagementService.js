@@ -78,20 +78,64 @@ const tournamentManagementService = (() => {
     })[clean(error?.message)] ||
     clean(error?.message) ||
     "The tournament operation could not be completed.";
+  let catalogGeneration = 0;
+  const retired = () => ({ success: false, stale: true });
+
+  function captureCatalogScope() {
+    const { workspace, generation } = workspaceService.calendarScope();
+    const account = supabaseAuthService.getCurrentAccount();
+    const activation = catalogGeneration;
+    if (!account?.authUserId || account.status !== "approved" ||
+        workspace?.status !== "approved" || !workspace.enabledModules.includes("tournament") ||
+        workspace.organizationId !== account.organizationId ||
+        workspace.profileId !== account.id || workspace.role !== account.role) return null;
+
+    const isCurrent = () => {
+      const { workspace: active, generation: current } = workspaceService.calendarScope();
+      const identity = supabaseAuthService.getCurrentAccount();
+      return activation === catalogGeneration && generation === current &&
+        active?.membershipId === workspace.membershipId &&
+        active?.enabledModules.includes("tournament") &&
+        identity?.authUserId === account.authUserId && identity.id === account.id &&
+        identity.organizationId === account.organizationId &&
+        identity.role === account.role && identity.status === "approved";
+    };
+
+    return async () => {
+      if (!isCurrent()) return false;
+      const client = await supabaseClientService.getClient();
+      const { data, error } = await client.auth.getSession();
+      return !error && data?.session?.user?.id === account.authUserId && isCurrent();
+    };
+  }
+
   async function load() {
-    const { data, error } =
-      await supabaseSharedRepository.getTournamentCatalog();
-    if (error) return { success: false, message: message(error) };
-    state = data;
+    const isCurrent = captureCatalogScope();
+    if (!isCurrent || !await isCurrent()) return retired();
+    let result;
+    try {
+      result = await supabaseSharedRepository.getTournamentCatalog();
+    } catch (error) {
+      result = { error };
+    }
+    if (!await isCurrent()) return retired();
+    if (result.error) return { success: false, message: message(result.error) };
+    state = result.data;
     return { success: true, data: snapshot() };
   }
+
   async function mutate(operation) {
+    const isCurrent = captureCatalogScope();
+    if (!isCurrent || !await isCurrent()) return retired();
     try {
       const result = await operation();
+      if (!await isCurrent()) return retired();
       if (result.error) throw result.error;
-      await load();
+      const catalog = await load();
+      if (catalog.stale) return catalog;
       return { success: true, data: result.data };
     } catch (error) {
+      if (!await isCurrent()) return retired();
       if (typeof operationalMonitoringService !== "undefined") void operationalMonitoringService.captureFailure("tournament", "tournament.mutation", error, { workflow: "tournament_operations" });
       return { success: false, message: message(error) };
     }
@@ -322,10 +366,11 @@ const tournamentManagementService = (() => {
       return { success: false, message: message(error) };
     }
   }
-  async function selectProposal(id) {
+  async function selectProposal(id, isCurrent = null) {
     currentProposalId = id;
     const { data, error } =
       await supabaseSharedRepository.getTournamentProposalGames(id);
+    if (isCurrent && !await isCurrent()) return retired();
     if (error) return { success: false, message: message(error) };
     proposalGames = data || [];
     return { success: true, data: snapshot() };
@@ -338,15 +383,23 @@ const tournamentManagementService = (() => {
     return result;
   }
   async function publishProposal() {
+    const scope = captureCatalogScope();
+    const proposalId = currentProposalId;
+    const isCurrent = async () => Boolean(scope && await scope() && currentProposalId === proposalId);
+    if (!await isCurrent()) return retired();
+
     try {
-      const { data, error } =
-        await supabaseSharedRepository.publishTournamentProposal(
-          currentProposalId,
-        );
+      const { data, error } = await supabaseSharedRepository.publishTournamentProposal(proposalId);
+      if (!await isCurrent()) return retired();
       if (error) throw error;
-      await load();
-      await selectProposal(currentProposalId);
+
+      const catalog = await load();
+      if (catalog.stale || !await isCurrent()) return retired();
+      const proposal = await selectProposal(proposalId, isCurrent);
+      if (proposal.stale || !await isCurrent()) return retired();
       await supabaseAuthService.refreshScheduling();
+      if (!await isCurrent()) return retired();
+
       return {
         success: true,
         data,
@@ -355,6 +408,7 @@ const tournamentManagementService = (() => {
           : `Published ${data.game_ids.length} Tournament games atomically.`,
       };
     } catch (error) {
+      if (!await isCurrent()) return retired();
       return { success: false, message: message(error) };
     }
   }
@@ -403,6 +457,7 @@ const tournamentManagementService = (() => {
     standings: structuredClone(standings),
   });
   const clear = () => {
+    catalogGeneration += 1;
     state = {
       tournaments: [],
       divisions: [],
@@ -418,6 +473,7 @@ const tournamentManagementService = (() => {
     standings = {};
   };
   return {
+    captureCatalogScope,
     load,
     saveTournament,
     transition,

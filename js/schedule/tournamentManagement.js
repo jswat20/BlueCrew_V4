@@ -11,11 +11,14 @@ const tournamentOption = (value, label, selected = false) =>
 const tournamentCanManage = () => authorizationService.canEditSchedule();
 async function openTournamentManager() {
   if (!workspaceService.hasModule("tournament")) return false;
+  const isCurrent = tournamentManagementService.captureCatalogScope();
+  if (!isCurrent) return false;
   const trigger = document.activeElement;
-  await Promise.all([
+  const [catalog] = await Promise.all([
     tournamentManagementService.load(),
     facilityService.load(),
   ]);
+  if (catalog.stale || !await isCurrent()) return false;
   closeTournamentManager(false);
   tournamentManagerReturnFocus = trigger;
   tournamentManagerOverlay = document.createElement("div");
