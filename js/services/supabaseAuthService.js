@@ -142,15 +142,41 @@ const supabaseAuthService = (() => {
   }
 
   async function refreshScheduling() {
+    const { workspace, generation } = workspaceService.calendarScope();
+    const account = currentAccount;
+    const retired = () => mutationResult(false, "Workspace context changed.");
+    if (!account?.authUserId || account.status !== "approved" ||
+        workspace?.status !== "approved" || workspace.organizationId !== account.organizationId ||
+        workspace.profileId !== account.id || workspace.role !== account.role) return retired();
+
+    const isCurrent = () => {
+      const { workspace: active, generation: current } = workspaceService.calendarScope();
+      return current === generation && active?.membershipId === workspace.membershipId &&
+        currentAccount?.authUserId === account.authUserId && currentAccount.id === account.id &&
+        currentAccount.organizationId === account.organizationId &&
+        currentAccount.role === account.role && currentAccount.status === "approved";
+    };
+
+    const verifyScope = async () => {
+      if (!isCurrent()) return false;
+      const client = await supabaseClientService.getClient();
+      const { data, error } = await client.auth.getSession();
+      return !error && data?.session?.user?.id === account.authUserId && isCurrent();
+    };
+
     try {
+      if (!await verifyScope()) return retired();
       const preparedLocations = await locationService.prepareSharedLocations();
+      if (!await verifyScope()) return retired();
       const preparedSchedule = await gameService.prepareSharedGames(preparedLocations);
+      if (!await verifyScope()) return retired();
       locationService.publishSharedLocations(preparedLocations);
       crewService.publishReferencedCrewMembers(preparedSchedule.referencedCrew);
       gameService.publishSharedGames(preparedSchedule);
       hydrationState = { status: "ready", message: "" };
       return mutationResult(true, "Schedule refreshed.");
     } catch (error) {
+      if (!await verifyScope()) return retired();
       clearSchedulingState();
       hydrationState = { status: "error", message: error?.message || "Shared schedule data could not be loaded.", authenticated: true };
       return mutationResult(false, hydrationState.message);
