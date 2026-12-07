@@ -95,3 +95,147 @@ test.describe("secure multi-workspace switching", () => {
     await expect(page.locator("body")).toHaveAttribute("data-role", "league_viewer");
   });
 });
+
+
+test.describe("Facilities snapshot retirement", () => {
+  test.use({
+    supabaseScenario: {
+      profile: adminProfile,
+      workspaces,
+      activeWorkspaceId: "organization-a",
+      initialSession: true
+    }
+  });
+
+  for (const { transition, outcome, mutation } of [
+    { transition: "A to B", outcome: "success" },
+    { transition: "A to B to A", outcome: "success" },
+    { transition: "A to B", outcome: "error" },
+    { transition: "sign-out", outcome: "success" },
+    { transition: "sign-out", outcome: "error" },
+    { transition: "A to B", outcome: "success", mutation: true }
+  ]) {
+    test(`retires a held Facilities ${mutation ? "mutation" : outcome} after ${transition}`, async ({ page, supabaseAuthApp }) => {
+      await expect.poll(() => page.evaluate(() => window.BlueCrew.test.currentPage)).toBe("dashboard");
+
+      await page.evaluate(({ outcome, mutation }) => {
+        const reads = ["getLocations", "getFields", "getFieldAvailabilityRules", "getFieldClosures", "getFieldReservations"];
+        const failure = "Retired Facilities fixture failure";
+        const observed = { reads: 0, errors: [] };
+        const monitor = operationalMonitoringService.captureFailure;
+        operationalMonitoringService.captureFailure = (moduleCode, operation, error, ...rest) => {
+          if (moduleCode === "facility" && error.message === failure) observed.errors.push(error.message);
+          else return monitor(moduleCode, operation, error, ...rest);
+        };
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        if (mutation) {
+          supabaseSharedRepository.createFacility = async () => {
+            await gate;
+            return { data: { id: "retired-mutation" } };
+          };
+        } else {
+          for (const method of reads) {
+            const original = supabaseSharedRepository[method];
+            supabaseSharedRepository[method] = async () => {
+              supabaseSharedRepository[method] = original;
+              observed.reads += 1;
+              await gate;
+              return outcome === "error"
+                ? { error: { message: failure } }
+                : { data: [{ id: `retired-${method}` }] };
+            };
+          }
+        }
+        const pending = mutation ? facilityService.saveFacility({ name: "Held fixture" }) : facilityService.load();
+        window.facilitiesRetirementFixture = { pending, release, observed };
+      }, { outcome, mutation });
+      if (!mutation) {
+        expect(await page.evaluate(() => window.facilitiesRetirementFixture.observed.reads)).toBe(5);
+      }
+
+      if (transition === "sign-out") {
+        expect((await page.evaluate(() => supabaseAuthService.logout())).success).toBe(true);
+        expect(await page.evaluate(() => workspaceService.snapshot().activeWorkspace)).toBeNull();
+      } else {
+        await page.getByTestId("workspace-switcher-select").selectOption("organization-b");
+        await expect(page.getByTestId("active-workspace-modules")).toHaveText("Officials");
+        if (transition === "A to B to A") {
+          await page.getByTestId("workspace-switcher-select").selectOption("organization-a");
+          await expect(page.getByTestId("active-workspace-modules")).toContainText("League");
+        }
+        const current = await page.evaluate(async () => {
+          const reads = ["getLocations", "getFields", "getFieldAvailabilityRules", "getFieldClosures", "getFieldReservations"];
+          const originals = reads.map(method => supabaseSharedRepository[method]);
+          reads.forEach(method => {
+            supabaseSharedRepository[method] = async () => ({ data: [{ id: `current-${method}` }] });
+          });
+          try {
+            const result = await facilityService.load();
+            return { result, snapshot: facilityService.snapshot() };
+          } finally {
+            reads.forEach((method, index) => { supabaseSharedRepository[method] = originals[index]; });
+          }
+        });
+        expect(current.result.success).toBe(true);
+        expect(current.snapshot).toMatchObject({
+          facilities: [{ id: "current-getLocations" }],
+          fields: [{ id: "current-getFields" }],
+          availability: [{ id: "current-getFieldAvailabilityRules" }],
+          closures: [{ id: "current-getFieldClosures" }],
+          reservations: [{ id: "current-getFieldReservations" }],
+          loaded: true
+        });
+      }
+
+      const after = await page.evaluate(async () => {
+        const { pending, release, observed } = window.facilitiesRetirementFixture;
+        const before = facilityService.snapshot();
+        release();
+        const result = await pending;
+        return { before, after: facilityService.snapshot(), result, errors: observed.errors };
+      });
+      expect(after.after).toEqual(after.before);
+      expect(after.errors).toEqual([]);
+      expect(after.result).toEqual({ success: false, stale: true });
+    });
+  }
+
+  test("does not publish a held location refresh after a Facilities mutation retires", async ({ page, supabaseAuthApp }) => {
+    await expect.poll(() => page.evaluate(() => window.BlueCrew.test.currentPage)).toBe("dashboard");
+    await page.evaluate(async () => {
+      const prepare = locationService.prepareSharedLocations;
+      let release, enter;
+      const gate = new Promise(resolve => { release = resolve; });
+      const entered = new Promise(resolve => { enter = resolve; });
+      supabaseSharedRepository.createFacility = async () => ({ data: { id: "fixture-facility" } });
+      locationService.prepareSharedLocations = async () => {
+        locationService.prepareSharedLocations = prepare;
+        enter();
+        await gate;
+        return { locationRecords: [], fieldRecords: [], presentation: [{ name: "Retired facility", fields: [] }] };
+      };
+      window.heldFacilityLocations = { release, pending: facilityService.saveFacility({ name: "Fixture facility" }) };
+      await entered;
+    });
+    await page.getByTestId("workspace-switcher-select").selectOption("organization-b");
+    await expect(page.getByTestId("active-workspace-modules")).toHaveText("Officials");
+    const result = await page.evaluate(async () => {
+      const before = locationService.getSharedLocationsSnapshot();
+      window.heldFacilityLocations.release();
+      const result = await window.heldFacilityLocations.pending;
+      return { before, after: locationService.getSharedLocationsSnapshot(), result };
+    });
+    expect(result.after).toEqual(result.before);
+    expect(result.result).toEqual({ success: false, stale: true });
+  });
+
+  test("preserves a current load failure", async ({ page, supabaseAuthApp }) => {
+    await expect.poll(() => page.evaluate(() => window.BlueCrew.test.currentPage)).toBe("dashboard");
+    const result = await page.evaluate(async () => {
+      supabaseSharedRepository.getLocations = async () => ({ error: { message: "field_unavailable" } });
+      return facilityService.load();
+    });
+    expect(result).toEqual({ success: false, message: "This resource is not operational." });
+  });
+});

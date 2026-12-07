@@ -1,5 +1,14 @@
 const facilityService = (() => {
   let state = { facilities: [], fields: [], availability: [], closures: [], reservations: [], loaded: false };
+  let snapshotGeneration = 0;
+
+  function scopeGuard() {
+    const snapshot = snapshotGeneration;
+    const { generation } = workspaceService.calendarScope();
+    return () => snapshot === snapshotGeneration && generation === workspaceService.calendarScope().generation;
+  }
+
+  const retired = () => ({ success: false, stale: true });
   const clean = value => String(value ?? "").trim();
   const sports = value => [...new Set(String(value || "").split(",").map(item => item.trim().toLowerCase()).filter(Boolean))];
   const messageFor = error => {
@@ -13,31 +22,43 @@ const facilityService = (() => {
     return messages[value] || value || "The facility operation could not be completed.";
   };
   async function load() {
+    const isCurrent = scopeGuard();
     try {
       const results = await Promise.all([
         supabaseSharedRepository.getLocations(), supabaseSharedRepository.getFields(),
         supabaseSharedRepository.getFieldAvailabilityRules(), supabaseSharedRepository.getFieldClosures(),
         supabaseSharedRepository.getFieldReservations()
       ]);
+      if (!isCurrent()) return retired();
       const failure = results.find(result => result.error);
       if (failure) throw failure.error;
       state = { facilities: results[0].data || [], fields: results[1].data || [], availability: results[2].data || [], closures: results[3].data || [], reservations: results[4].data || [], loaded: true };
       return { success: true };
     } catch (error) {
+      if (!isCurrent()) return retired();
       if (typeof operationalMonitoringService !== "undefined") void operationalMonitoringService.captureFailure("facility", "facility.load", error, { workflow: "facility_directory" });
       return { success: false, message: messageFor(error) };
     }
   }
   const snapshot = () => structuredClone(state);
-  const clear = () => { state = { facilities: [], fields: [], availability: [], closures: [], reservations: [], loaded: false }; };
+  const clear = () => {
+    snapshotGeneration += 1;
+    state = { facilities: [], fields: [], availability: [], closures: [], reservations: [], loaded: false };
+  };
   async function run(action, successMessage, operation = "facility.mutation") {
+    const isCurrent = scopeGuard();
     try {
       const result = await action();
+      if (!isCurrent()) return retired();
       if (result.error) throw result.error;
       await load();
-      await locationService.loadSharedLocations();
+      if (!isCurrent()) return retired();
+      const locations = await locationService.prepareSharedLocations();
+      if (!isCurrent()) return retired();
+      if (supabaseClientService.isConfigured()) locationService.publishSharedLocations(locations);
       return { success: true, message: successMessage };
     } catch (error) {
+      if (!isCurrent()) return retired();
       if (typeof operationalMonitoringService !== "undefined") void operationalMonitoringService.captureFailure("facility", operation, error, { workflow: "facility_scheduling" });
       return { success: false, message: messageFor(error) };
     }
