@@ -493,17 +493,22 @@ const supabaseSharedRepository = (() => {
 
   async function getFieldAvailabilityRules() {
     const db = await client();
-    return db.from("field_availability_rules").select("*").eq("active", true).order("day_of_week").order("starts_at_local");
+    return db.from("field_availability_rules").select("field_id,active,day_of_week,starts_at_local,ends_at_local,effective_from,effective_until").eq("active", true).order("day_of_week").order("starts_at_local");
   }
 
   async function getFieldClosures() {
     const db = await client();
-    return db.from("field_closures").select("*").eq("active", true).order("starts_at");
+    return db.from("field_closures").select("field_id,active,starts_at,ends_at").eq("active", true).order("starts_at");
   }
 
   async function getFieldReservations() {
     const db = await client();
-    return db.from("field_reservations").select("*").order("starts_at");
+    return db.from("field_reservations").select("id,field_id,reservation_type,status,title,starts_at,ends_at").order("starts_at");
+  }
+
+  async function getFieldReservationEditNote(reservationId) {
+    const db = await client();
+    return db.rpc("get_field_reservation_edit_note", { p_reservation_id: reservationId });
   }
 
   async function createFacility(values) {
@@ -835,6 +840,7 @@ const supabaseSharedRepository = (() => {
     getFieldAvailabilityRules,
     getFieldClosures,
     getFieldReservations,
+    getFieldReservationEditNote,
     createFacility,
     updateFacility,
     createFacilityField,

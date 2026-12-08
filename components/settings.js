@@ -34,10 +34,10 @@ function renderWorkspaceSettingsCard() {
           ? `<div class="settings-workspace-list">${workspaceContextRows.map(row => `
               <article class="settings-competition-division" data-testid="workspace-membership">
                 <div><strong>${escapeSettingsHtml(row.organization_name)}</strong>${String(row.organization_id) === String(activeOrganizationId) ? '<span class="settings-pill">Active</span>' : ""}</div>
-                <span>${escapeSettingsHtml(row.organization_timezone)} · ${escapeSettingsHtml((row.role_codes || []).join(", ") || row.membership_status)}</span>
+                <span>${escapeSettingsHtml(row.organization_timezone)} Â· ${escapeSettingsHtml((row.role_codes || []).join(", ") || row.membership_status)}</span>
                 <div class="settings-list" aria-label="Enabled modules">${(row.enabled_modules || []).map(module => `<span class="settings-pill" data-testid="workspace-module">${escapeSettingsHtml(module === "league" ? "League Management" : module === "tournament" ? "Tournament Management" : module === "facility" ? "Facility Scheduling" : "Officials Management")}</span>`).join("") || '<span class="settings-muted">No modules enabled</span>'}</div>
               </article>`).join("")}</div>`
-          : '<p class="settings-muted" data-testid="workspace-loading">Loading workspace access…</p>'}
+          : '<p class="settings-muted" data-testid="workspace-loading">Loading workspace accessâ€¦</p>'}
     </section>`;
 }
 
@@ -63,7 +63,7 @@ function renderWorkspaceInvitationCard() {
     </form>
     ${state.latestIssuedLink ? `<div class="settings-empty" data-testid="workspace-invitation-secret"><strong>Copy this link now</strong><span>It will not be shown again after you leave or refresh this page.</span><label>Invitation link<input readonly value="${escapeSettingsHtml(state.latestIssuedLink)}" data-testid="workspace-invitation-link"></label><button type="button" class="button button-secondary" data-testid="workspace-invitation-copy">Copy link</button></div>` : ""}
     <div class="settings-workspace-list" data-testid="workspace-invitation-list">
-      ${state.loadError ? `<p role="alert">${escapeSettingsHtml(state.loadError)}</p>` : state.invitations.length ? state.invitations.map(item=>`<article class="settings-competition-division" data-testid="workspace-invitation-row"><div><strong>${escapeSettingsHtml(item.recipient_email)}</strong><span class="settings-pill">${escapeSettingsHtml(item.status)}</span></div><span>${escapeSettingsHtml(item.role_code.replaceAll("_"," "))} · expires ${escapeSettingsHtml(new Date(item.expires_at).toLocaleString())}</span><div class="form-actions">${item.status!=="accepted"?`<button type="button" class="button button-link button-compact" data-invitation-regenerate="${item.invitation_id}">Regenerate</button>`:""}${item.status==="pending"?`<button type="button" class="button button-link button-compact" data-invitation-revoke="${item.invitation_id}">Revoke</button>`:""}</div></article>`).join("") : '<p class="settings-muted">No workspace invitations yet.</p>'}
+      ${state.loadError ? `<p role="alert">${escapeSettingsHtml(state.loadError)}</p>` : state.invitations.length ? state.invitations.map(item=>`<article class="settings-competition-division" data-testid="workspace-invitation-row"><div><strong>${escapeSettingsHtml(item.recipient_email)}</strong><span class="settings-pill">${escapeSettingsHtml(item.status)}</span></div><span>${escapeSettingsHtml(item.role_code.replaceAll("_"," "))} Â· expires ${escapeSettingsHtml(new Date(item.expires_at).toLocaleString())}</span><div class="form-actions">${item.status!=="accepted"?`<button type="button" class="button button-link button-compact" data-invitation-regenerate="${item.invitation_id}">Regenerate</button>`:""}${item.status==="pending"?`<button type="button" class="button button-link button-compact" data-invitation-revoke="${item.invitation_id}">Revoke</button>`:""}</div></article>`).join("") : '<p class="settings-muted">No workspace invitations yet.</p>'}
     </div>
   </section>`;
 }
@@ -184,7 +184,7 @@ function renderSeasonSettingsCard() {
       </div>
       <div class="settings-season-list" data-testid="settings-season-list">
         ${isHosted && !seasonsReady
-          ? '<p class="settings-muted" data-testid="seasons-loading">Loading seasons…</p>'
+          ? '<p class="settings-muted" data-testid="seasons-loading">Loading seasonsâ€¦</p>'
           : seasons.length
             ? seasons.map(renderSeasonSettingsRow).join("")
             : '<div class="settings-empty" data-testid="seasons-empty"><strong>No seasons yet.</strong><span>Create the first season before importing a schedule.</span></div>'}
@@ -203,7 +203,7 @@ function renderSeasonSettingsRow(season) {
           <strong>${safeName}</strong>
           ${season.active ? '<span class="status-badge status-badge-success" data-testid="active-season-badge">Active</span>' : ""}
         </div>
-        <span>${formatSeasonDate(season.startsOn)} – ${formatSeasonDate(season.endsOn)}</span>
+        <span>${formatSeasonDate(season.startsOn)} â€“ ${formatSeasonDate(season.endsOn)}</span>
       </div>
       ${season.active
         ? '<span class="settings-season-import-note">Used for new schedule imports</span>'
@@ -218,7 +218,7 @@ function renderSeasonEntryDialog() {
       <form data-testid="season-entry-form">
         <div class="settings-dialog-header">
           <div><h3>Create Season</h3><p>Create the operating season that new schedule imports will use.</p></div>
-          <button type="button" class="dialog-close-button" aria-label="Close create season dialog" data-testid="season-entry-close">×</button>
+          <button type="button" class="dialog-close-button" aria-label="Close create season dialog" data-testid="season-entry-close">Ã—</button>
         </div>
         <label>Season Name<input data-testid="season-entry-name" name="seasonName" autocomplete="off" placeholder="LSYB Fall 2026" required></label>
         <div class="settings-date-grid">
@@ -241,12 +241,12 @@ function renderLocationSettingsCard(canManageReservations = true) {
       <div class="page-section-header presentation-card-header-blue"><div><h3>Facilities & Reservations</h3><p>Manage bookable resources, operating windows, closures, and conflict-safe bookings.</p></div><button type="button" class="button button-secondary button-compact" data-testid="add-facility" onclick="openFacilityDialog()">Add Facility</button></div>
       ${canManageReservations ? '<div class="facility-toolbar"><button class="button button-secondary button-compact" type="button" data-testid="add-reservation" onclick="openReservationDialog()">New Reservation</button><button class="button button-secondary button-compact" type="button" data-testid="add-closure" onclick="openClosureDialog()">Maintenance / Blackout</button></div>' : ""}
       <div class="settings-location-list" data-testid="facility-list">
-        ${!catalog.loaded ? '<p class="settings-muted">Loading facilities…</p>' : catalog.facilities.length ? catalog.facilities.map(facility => `
-          <section class="facility-card" data-testid="facility-card"><header><div><strong>${escapeSettingsHtml(facility.name)}</strong><span>${escapeSettingsHtml(facility.address || "No address")} · ${escapeSettingsHtml(facility.timezone)} · ${escapeSettingsHtml(facility.status)}</span></div><div><button type="button" class="button button-link button-compact" onclick="openFacilityDialog('${facility.id}')">Edit</button><button type="button" class="button button-link button-compact" onclick="openFieldDialog('${facility.id}')">Add Resource</button></div></header>
-          <div class="facility-field-grid">${catalog.fields.filter(field => field.location_id === facility.id).map(field => `<article data-testid="facility-field" data-resource-type="${escapeSettingsHtml(field.resource_type || "field")}"><div><strong>${escapeSettingsHtml(field.name)}</strong><span>${escapeSettingsHtml((field.resource_type || "field").replaceAll("_", " "))} · ${escapeSettingsHtml(field.status)}${field.supported_sports?.length ? ` · ${escapeSettingsHtml(field.supported_sports.join(", "))}` : ""}</span></div><div class="facility-field-actions"><button type="button" class="button button-link button-compact" onclick="openFieldDialog('${facility.id}','${field.id}')">Edit</button>${canManageReservations ? `<button type="button" class="button button-link button-compact" onclick="openAvailabilityDialog('${field.id}')">Add Hours</button>` : ""}</div><div class="facility-hours">${catalog.availability.filter(rule => rule.field_id === field.id).map(rule => `<span>${days[rule.day_of_week]} ${String(rule.starts_at_local).slice(0,5)}–${String(rule.ends_at_local).slice(0,5)}</span>`).join("") || '<span>No availability configured</span>'}</div></article>`).join("") || '<p class="settings-muted">No resources yet.</p>'}</div>
+        ${!catalog.loaded ? '<p class="settings-muted">Loading facilitiesâ€¦</p>' : catalog.facilities.length ? catalog.facilities.map(facility => `
+          <section class="facility-card" data-testid="facility-card"><header><div><strong>${escapeSettingsHtml(facility.name)}</strong><span>${escapeSettingsHtml(facility.address || "No address")} Â· ${escapeSettingsHtml(facility.timezone)} Â· ${escapeSettingsHtml(facility.status)}</span></div><div><button type="button" class="button button-link button-compact" onclick="openFacilityDialog('${facility.id}')">Edit</button><button type="button" class="button button-link button-compact" onclick="openFieldDialog('${facility.id}')">Add Resource</button></div></header>
+          <div class="facility-field-grid">${catalog.fields.filter(field => field.location_id === facility.id).map(field => `<article data-testid="facility-field" data-resource-type="${escapeSettingsHtml(field.resource_type || "field")}"><div><strong>${escapeSettingsHtml(field.name)}</strong><span>${escapeSettingsHtml((field.resource_type || "field").replaceAll("_", " "))} Â· ${escapeSettingsHtml(field.status)}${field.supported_sports?.length ? ` Â· ${escapeSettingsHtml(field.supported_sports.join(", "))}` : ""}</span></div><div class="facility-field-actions"><button type="button" class="button button-link button-compact" onclick="openFieldDialog('${facility.id}','${field.id}')">Edit</button>${canManageReservations ? `<button type="button" class="button button-link button-compact" onclick="openAvailabilityDialog('${field.id}')">Add Hours</button>` : ""}</div><div class="facility-hours">${catalog.availability.filter(rule => rule.field_id === field.id).map(rule => `<span>${days[rule.day_of_week]} ${String(rule.starts_at_local).slice(0,5)}â€“${String(rule.ends_at_local).slice(0,5)}</span>`).join("") || '<span>No availability configured</span>'}</div></article>`).join("") || '<p class="settings-muted">No resources yet.</p>'}</div>
           </section>`).join("") : '<div class="settings-empty"><strong>No facilities yet.</strong><span>Add the first facility and its fields.</span></div>'}
       </div>
-      <div class="facility-timeline" data-testid="reservation-timeline"><h4>Reservation Timeline</h4>${catalog.reservations.length ? catalog.reservations.map(item => { const field = catalog.fields.find(value => value.id === item.field_id); const facility = catalog.facilities.find(value => value.id === field?.location_id); return `<article class="reservation-row ${item.status === "cancelled" ? "is-cancelled" : ""}" data-testid="reservation-row"><time>${new Date(item.starts_at).toLocaleString()} – ${new Date(item.ends_at).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}</time><div><strong>${escapeSettingsHtml(item.title)}</strong><span>${escapeSettingsHtml(facility?.name || "Facility")} · ${escapeSettingsHtml(field?.name || "Field")} · ${escapeSettingsHtml(item.reservation_type.replaceAll("_"," "))}</span></div>${item.status === "active" ? `<div><button class="button button-link button-compact" type="button" onclick="openReservationDialog('${item.id}')">Edit</button><button class="button button-link button-compact" type="button" onclick="cancelReservationFromSettings('${item.id}')">Cancel</button></div>` : '<span class="status-badge">Cancelled</span>'}</article>`; }).join("") : '<p class="settings-muted">No reservations yet.</p>'}</div>
+      <div class="facility-timeline" data-testid="reservation-timeline"><h4>Reservation Timeline</h4>${catalog.reservations.length ? catalog.reservations.map(item => { const field = catalog.fields.find(value => value.id === item.field_id); const facility = catalog.facilities.find(value => value.id === field?.location_id); return `<article class="reservation-row ${item.status === "cancelled" ? "is-cancelled" : ""}" data-testid="reservation-row"><time>${new Date(item.starts_at).toLocaleString()} â€“ ${new Date(item.ends_at).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})}</time><div><strong>${escapeSettingsHtml(item.title)}</strong><span>${escapeSettingsHtml(facility?.name || "Facility")} Â· ${escapeSettingsHtml(field?.name || "Field")} Â· ${escapeSettingsHtml(item.reservation_type.replaceAll("_"," "))}</span></div>${item.status === "active" ? `<div><button class="button button-link button-compact" type="button" onclick="openReservationDialog('${item.id}')">Edit</button><button class="button button-link button-compact" type="button" onclick="cancelReservationFromSettings('${item.id}')">Cancel</button></div>` : '<span class="status-badge">Cancelled</span>'}</article>`; }).join("") : '<p class="settings-muted">No reservations yet.</p>'}</div>
     </section>
   `;
 }
@@ -275,7 +275,7 @@ function renderCompetitionCatalogCard() {
       </div>
       <div class="settings-competition-list" data-testid="settings-competition-list">
         ${!ready
-          ? '<p class="settings-muted" data-testid="competition-catalog-loading">Loading competition catalog…</p>'
+          ? '<p class="settings-muted" data-testid="competition-catalog-loading">Loading competition catalogâ€¦</p>'
           : catalog.leagues.length
             ? catalog.leagues.map(league => renderCompetitionLeague(catalog, league)).join("")
             : '<div class="settings-empty" data-testid="competition-catalog-empty"><strong>No sport programs yet.</strong><span>Add baseball or softball, then create divisions and teams for the active season.</span></div>'}
@@ -477,13 +477,170 @@ async function activateSeasonFromSettings(seasonId) {
 }
 
 function fillForm(form, values = {}) { Object.entries(values).forEach(([key,value]) => { if (form.elements[key]) form.elements[key].value = value ?? ""; }); }
-function fieldOptions(selected = "") { const catalog = facilityService.snapshot(); return catalog.fields.map(field => { const facility = catalog.facilities.find(item => item.id === field.location_id); return `<option value="${field.id}" ${field.id === selected ? "selected" : ""}>${escapeSettingsHtml(facility?.name || "Facility")} — ${escapeSettingsHtml(field.name)}</option>`; }).join(""); }
+function fieldOptions(selected = "") { const catalog = facilityService.snapshot(); return catalog.fields.map(field => { const facility = catalog.facilities.find(item => item.id === field.location_id); return `<option value="${field.id}" ${field.id === selected ? "selected" : ""}>${escapeSettingsHtml(facility?.name || "Facility")} â€” ${escapeSettingsHtml(field.name)}</option>`; }).join(""); }
 function localInput(value) { if (!value) return ""; const date = new Date(value); return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16); }
 function openFacilityDialog(id = "") { const dialog = document.querySelector('[data-testid="facility-dialog"]'); const form = dialog.querySelector("form"); form.reset(); const item = facilityService.snapshot().facilities.find(value => value.id === id); if (item) fillForm(form,{...item,supportedSports:(item.supported_sports||[]).join(",")}); dialog.showModal(); }
 function openFieldDialog(facilityId, id = "") { const dialog = document.querySelector('[data-testid="field-dialog"]'); const form = dialog.querySelector("form"); form.reset(); const item = facilityService.snapshot().fields.find(value => value.id === id); fillForm(form,item ? {id:item.id,facilityId:item.location_id,name:item.name,resourceType:item.resource_type||"field",supportedSports:(item.supported_sports||[]).join(","),status:item.status,minimumAge:item.minimum_age,maximumAge:item.maximum_age,divisionNotes:item.division_notes} : {facilityId,resourceType:"other"}); dialog.showModal(); }
 function openAvailabilityDialog(fieldId) { const dialog = document.querySelector('[data-testid="availability-dialog"]'); dialog.querySelector("form").reset(); fillForm(dialog.querySelector("form"),{fieldId}); dialog.showModal(); }
 function openClosureDialog() { const dialog = document.querySelector('[data-testid="closure-dialog"]'); const form=dialog.querySelector("form"); form.reset(); form.elements.fieldId.innerHTML=fieldOptions(); dialog.showModal(); }
-function openReservationDialog(id = "") { const dialog = document.querySelector('[data-testid="reservation-dialog"]'); const form=dialog.querySelector("form"); form.reset(); const item=facilityService.snapshot().reservations.find(value=>value.id===id); form.elements.fieldId.innerHTML=fieldOptions(item?.field_id); if(item) fillForm(form,{id:item.id,fieldId:item.field_id,reservationType:item.reservation_type,title:item.title,startsAt:localInput(item.starts_at),endsAt:localInput(item.ends_at),notes:item.notes}); dialog.showModal(); }
+function reservationLocalTime(instant, timezone) {
+  if (!timezone) return null;
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+    }).formatToParts(instant).map(({ type, value }) => [type, value]));
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}:${parts.second}` };
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return null;
+  }
+}
+
+function refreshNewReservationResources(form) {
+  if (form.elements.id.value) return;
+  const { facilities, fields, availability, closures } = facilityService.snapshot();
+  const organizationId = workspaceService.calendarScope().workspace?.organizationId;
+  const starts = new Date(form.elements.startsAt.value);
+  const ends = new Date(form.elements.endsAt.value);
+  const hasInterval = starts < ends;
+  const select = form.elements.fieldId;
+  const selected = select.value;
+  const options = [new Option("Select a resource", "")];
+
+  for (const field of fields) {
+    if (!organizationId || field.organization_id !== organizationId || !field.active || field.status === "closed") continue;
+    const facility = facilities.find(item => item.id === field.location_id && item.organization_id === organizationId);
+    if (!facility?.active || facility.status === "closed") continue;
+
+    if (hasInterval) {
+      const belongsToField = row => row.active && row.organization_id === organizationId && row.field_id === field.id;
+      if (closures.some(row => belongsToField(row) && new Date(row.starts_at) < ends && new Date(row.ends_at) > starts)) continue;
+
+      const start = reservationLocalTime(starts, facility.timezone);
+      const end = reservationLocalTime(ends, facility.timezone);
+      const rules = availability.filter(belongsToField);
+      if (start && end) {
+        if (start.date !== end.date) continue;
+        const day = new Date(`${start.date}T00:00:00Z`).getUTCDay();
+        if (rules.length && !rules.some(rule =>
+          Number(rule.day_of_week) === day &&
+          (!rule.effective_from || rule.effective_from <= start.date) &&
+          (!rule.effective_until || rule.effective_until >= start.date) &&
+          rule.starts_at_local <= start.time && rule.ends_at_local >= end.time
+        )) continue;
+      }
+    }
+    options.push(new Option(`${facility.name} â€” ${field.name}`, field.id));
+  }
+
+  select.replaceChildren(...options);
+  select.value = options.some(option => option.value === selected) ? selected : "";
+}
+
+const reservationEditScopes = new WeakMap();
+
+function reservationEditIsCurrent(form, edit) {
+  const { workspace, generation } = workspaceService.calendarScope();
+  const account = supabaseAuthService.getCurrentAccount();
+  return reservationEditScopes.get(form) === edit && form.isConnected &&
+    form.closest("dialog").open && form.elements.id.value === edit.id &&
+    generation === edit.generation && workspace?.organizationId === edit.organizationId &&
+    workspace?.membershipId === edit.membershipId && workspace?.status === "approved" &&
+    workspace.role === "administrator" &&
+    workspace.enabledModules.some(code => ["league", "tournament", "facility"].includes(code)) &&
+    account?.authUserId === edit.subject && account.id === workspace.profileId &&
+    account.organizationId === workspace.organizationId &&
+    account.role === "administrator" && account.status === "approved";
+}
+
+async function reservationEditHasSession(form, edit) {
+  if (!reservationEditIsCurrent(form, edit)) return false;
+  const client = await supabaseClientService.getClient();
+  const { data, error } = await client.auth.getSession();
+  return !error && data?.session?.user?.id === edit.subject && reservationEditIsCurrent(form, edit);
+}
+
+async function openReservationDialog(id = "") {
+  const dialog = document.querySelector('[data-testid="reservation-dialog"]');
+  const form = dialog.querySelector("form");
+  reservationEditScopes.get(form)?.retire();
+  form.reset();
+  const note = form.elements.notes;
+  const submit = form.querySelector('[type="submit"]');
+  const error = form.querySelector("[data-form-error]");
+  error.textContent = "";
+  note.disabled = submit.disabled = Boolean(id);
+  if (!id) {
+    refreshNewReservationResources(form);
+    dialog.showModal();
+    return;
+  }
+
+  const item = facilityService.snapshot().reservations.find(value => value.id === id);
+  if (!item) {
+    error.textContent = "This reservation is no longer available to edit.";
+    dialog.showModal();
+    return;
+  }
+
+  form.elements.fieldId.innerHTML = fieldOptions(item.field_id);
+  fillForm(form, { id: item.id, fieldId: item.field_id, reservationType: item.reservation_type, title: item.title, startsAt: localInput(item.starts_at), endsAt: localInput(item.ends_at) });
+  if (item.status !== "active") {
+    error.textContent = "This reservation is available for history only.";
+    dialog.showModal();
+    return;
+  }
+
+  const { workspace, generation } = workspaceService.calendarScope();
+  const account = supabaseAuthService.getCurrentAccount();
+  const edit = {
+    id, generation, organizationId: workspace?.organizationId, membershipId: workspace?.membershipId,
+    subject: account?.authUserId, ready: false,
+  };
+  const retireOnClose = () => {
+    if (!dialog.open) edit.retire();
+  };
+  const unsubscribe = workspaceService.onScopeInvalidated(() => {
+    edit.retire();
+    if (dialog.open) dialog.close();
+  });
+  edit.retire = () => {
+    if (reservationEditScopes.get(form) !== edit) return;
+    reservationEditScopes.delete(form);
+    unsubscribe();
+    dialog.removeEventListener("close", retireOnClose);
+    note.value = "";
+    note.disabled = submit.disabled = true;
+  };
+  reservationEditScopes.set(form, edit);
+  dialog.addEventListener("close", retireOnClose);
+  dialog.showModal();
+
+  const unavailable = "Reservation notes could not be loaded. Close the editor and try again.";
+  if (!edit.subject || !reservationEditIsCurrent(form, edit)) {
+    error.textContent = unavailable;
+    return;
+  }
+
+  error.textContent = "Loading reservation notesâ€¦";
+  try {
+    if (!await reservationEditHasSession(form, edit)) return;
+    const result = await supabaseSharedRepository.getFieldReservationEditNote(id);
+    if (!await reservationEditHasSession(form, edit)) return;
+    if (result.error || typeof result.data !== "string") {
+      error.textContent = unavailable;
+      return;
+    }
+
+    note.value = result.data;
+    edit.ready = true;
+    note.disabled = submit.disabled = false;
+    error.textContent = "";
+  } catch {
+    if (reservationEditIsCurrent(form, edit)) error.textContent = unavailable;
+  }
+}
 function cancelReservationFromSettings(id) { const dialog=document.querySelector('[data-testid="reservation-cancel-dialog"]'); const form=dialog.querySelector("form"); form.reset(); fillForm(form,{id}); dialog.showModal(); }
 function formObject(form) { return Object.fromEntries(new FormData(form).entries()); }
 async function submitFacilityForm(event, action) { event.preventDefault(); const form=event.currentTarget; const result=await action(formObject(form)); const error=form.querySelector("[data-form-error]"); if(!result.success){ error.textContent=result.message; error.tabIndex=-1; error.focus(); return toastService.error(result.message); } form.closest("dialog").close(); toastService.success(result.message); renderPage("settings"); }
@@ -497,7 +654,44 @@ function setupSettingsPage() {
   document.querySelector('[data-facility-form="field-dialog"]')?.addEventListener("submit", event => submitFacilityForm(event, facilityService.saveField));
   document.querySelector('[data-facility-form="availability-dialog"]')?.addEventListener("submit", event => submitFacilityForm(event, values => facilityService.addAvailability({...values,dayOfWeek:Number(values.dayOfWeek)})));
   document.querySelector('[data-facility-form="closure-dialog"]')?.addEventListener("submit", event => submitFacilityForm(event, values => facilityService.addClosure({...values,startsAt:new Date(values.startsAt).toISOString(),endsAt:new Date(values.endsAt).toISOString()})));
-  document.querySelector('[data-facility-form="reservation-dialog"]')?.addEventListener("submit", event => submitFacilityForm(event, values => facilityService.saveReservation({...values,startsAt:new Date(values.startsAt).toISOString(),endsAt:new Date(values.endsAt).toISOString()})));
+  document.querySelector('[data-facility-form="reservation-dialog"]')?.addEventListener("input", event => {
+    if (["startsAt", "endsAt"].includes(event.target.name)) refreshNewReservationResources(event.currentTarget);
+  });
+  document.querySelector('[data-facility-form="reservation-dialog"]')?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const edit = reservationEditScopes.get(form);
+    const submit = form.querySelector('[type="submit"]');
+    if (submit.disabled || ((edit || form.elements.id.value) && !edit?.ready)) return;
+    const save = values => facilityService.saveReservation({
+      ...values, startsAt: new Date(values.startsAt).toISOString(), endsAt: new Date(values.endsAt).toISOString(),
+    });
+    if (!edit) return submitFacilityForm(event, save);
+
+    submit.disabled = true;
+    try {
+      if (!await reservationEditHasSession(form, edit)) return;
+      const result = await save(formObject(form));
+      if (!reservationEditIsCurrent(form, edit)) return;
+      if (!result.success) {
+        const error = form.querySelector("[data-form-error]");
+        error.textContent = result.message;
+        error.tabIndex = -1;
+        error.focus();
+        toastService.error(result.message);
+        return;
+      }
+      form.closest("dialog").close();
+      toastService.success(result.message);
+      renderPage("settings");
+    } catch {
+      if (reservationEditIsCurrent(form, edit)) {
+        form.querySelector("[data-form-error]").textContent = "The reservation could not be saved.";
+      }
+    } finally {
+      if (reservationEditIsCurrent(form, edit)) submit.disabled = false;
+    }
+  });
   document.querySelector('[data-testid="reservation-cancel-form"]')?.addEventListener("submit", submitReservationCancellation);
   document.querySelector('[data-testid="competition-program-form"]')?.addEventListener("submit", submitCompetitionProgram);
   document.querySelector('[data-testid="competition-division-form"]')?.addEventListener("submit", submitCompetitionDivision);
